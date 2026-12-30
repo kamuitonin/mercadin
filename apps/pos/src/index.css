@@ -1,0 +1,41 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Default deep forest green theme — harmonizes with #F6F5F1 paper & #161614 charcoal */
+  --brand-50: 240 250 248;
+  --brand-100: 204 240 233;
+  --brand-200: 153 221 208;
+  --brand-300: 94 196 177;
+  --brand-400: 45 168 148;
+  --brand-500: 15 140 122;
+  --brand-600: 15 118 110;
+  --brand-700: 17 94 89;
+  --brand-800: 19 78 74;
+  --brand-900: 15 61 58;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+  }
+
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.025em;
+  }
+
+  button,
+  [role='button'] {
+    touch-action: manipulation;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

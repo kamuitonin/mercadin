@@ -1,0 +1,222 @@
+import type { ProductUnit } from './types.js';
+
+/**
+ * Calculates the line total in integer cents from a milli-quantity and unit price in cents.
+ * Uses standard half-up rounding to integer cents.
+ */
+export function calculateLineTotalCents(qtyMilli: number, unitPriceCents: number): number {
+  return Math.round((qtyMilli * unitPriceCents) / 1000);
+}
+
+/**
+ * Calculates the weighted average unit cost in integer cents after a stock entry.
+ * If current stock is zero or negative, resets cost to the incoming unit cost.
+ */
+export function calculateWeightedAverageCostCents(
+  currentStockMilli: number,
+  currentCostCents: number,
+  incomingQtyMilli: number,
+  incomingUnitCostCents: number,
+): number {
+  if (incomingQtyMilli <= 0) {
+    throw new Error('incomingQtyMilli must be greater than zero');
+  }
+  if (currentStockMilli > 0) {
+    const numerator =
+      currentStockMilli * currentCostCents + incomingQtyMilli * incomingUnitCostCents;
+    const denominator = currentStockMilli + incomingQtyMilli;
+    return Math.round(numerator / denominator);
+  }
+  return Math.round(incomingUnitCostCents);
+}
+
+/**
+ * Converts a package count and units per package into milli-units (x1000).
+ * Example: convertPackageToMilli(2, 12) => 24000
+ */
+export function convertPackageToMilli(packageCount: number, unitsPerPackage: number): number {
+  return Math.round(packageCount * unitsPerPackage * 1000);
+}
+
+const currencyFormatterCache = new Map<string, Intl.NumberFormat>();
+
+function getCurrencyFormatter(currency: string, locale: string): Intl.NumberFormat {
+  const key = `${locale}::${currency}`;
+  const cached = currencyFormatterCache.get(key);
+  if (cached) return cached;
+  const formatter = new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency,
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  currencyFormatterCache.set(key, formatter);
+  return formatter;
+}
+
+const numberFormatterCache = new Map<string, Intl.NumberFormat>();
+
+function getNumberFormatter(locale: string): Intl.NumberFormat {
+  const cached = numberFormatterCache.get(locale);
+  if (cached) return cached;
+  const formatter = new Intl.NumberFormat(locale, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  numberFormatterCache.set(locale, formatter);
+  return formatter;
+}
+
+/**
+ * Formats an integer amount in cents using Intl.NumberFormat with the given currency and locale.
+ * When `symbol` is a non-empty string, overrides the default currency symbol with `${symbol} ${number}`.
+ * Falls back safely to "R$ 0,00" / "<CODE> <amount>" if an invalid locale or currency code is supplied.
+ */
+export function formatCents(
+  cents: number,
+  options?: { currency?: string; locale?: string; symbol?: string | null },
+): string {
+  const currency = options?.currency?.trim() || 'BRL';
+  const locale = options?.locale?.trim() || 'pt-BR';
+  const symbol = typeof options?.symbol === 'string' ? options.symbol.trim() : '';
+  const value = cents / 100;
+
+  if (symbol.length > 0) {
+    const isNegative = cents < 0;
+    const absValue = Math.abs(cents) / 100;
+    let formattedNumber: string;
+    try {
+      formattedNumber = getNumberFormatter(locale).format(absValue).replace(/\u00A0/g, ' ');
+    } catch {
+      formattedNumber = absValue.toFixed(2);
+    }
+    return `${isNegative ? '-' : ''}${symbol} ${formattedNumber}`;
+  }
+
+  try {
+    return getCurrencyFormatter(currency, locale).format(value).replace(/\u00A0/g, ' ');
+  } catch {
+    try {
+      return getCurrencyFormatter('BRL', 'pt-BR').format(value).replace(/\u00A0/g, ' ');
+    } catch {
+      return `${currency} ${value.toFixed(2)}`;
+    }
+  }
+}
+
+/**
+ * Formats an integer amount in cents as a pt-BR BRL currency string (e.g. "R$ 12,50").
+ */
+export function formatCentsBRL(cents: number): string {
+  return formatCents(cents, { currency: 'BRL', locale: 'pt-BR' });
+}
+
+/**
+ * Formats a milli-quantity according to the product unit.
+ * - 'kg': 3 decimal places with pt-BR comma, e.g. "0,350 kg"
+ * - 'un': integer if exact, otherwise up to 3 decimals trimmed, e.g. "2 un" or "1,5 un"
+ */
+export function formatQtyMilli(qtyMilli: number, unit: ProductUnit): string {
+  if (unit === 'kg') {
+    const formatted = (qtyMilli / 1000).toLocaleString('pt-BR', {
+      minimumFractionDigits: 3,
+      maximumFractionDigits: 3,
+    });
+    return `${formatted} kg`;
+  }
+  const isWhole = qtyMilli % 1000 === 0;
+  const formatted = (qtyMilli / 1000).toLocaleString('pt-BR', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: isWhole ? 0 : 3,
+  });
+  return `${formatted} un`;
+}
+
+let lastUuidTimestamp = -1;
+let uuidSequence = 0;
+
+function getRandomBytes(length: number): Uint8Array {
+  const bytes = new Uint8Array(length);
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+    return bytes;
+  }
+  for (let i = 0; i < length; i++) {
+    bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return bytes;
+}
+
+const HEX_TABLE: string[] = Array.from({ length: 256 }, (_, i) =>
+  i.toString(16).padStart(2, '0'),
+);
+
+/**
+ * Generates a RFC 9562 compliant UUIDv7 string with monotonic sub-millisecond ordering.
+ */
+export function generateUuidV7(): string {
+  let now = Date.now();
+
+  if (now === lastUuidTimestamp) {
+    uuidSequence = (uuidSequence + 1) & 0x0fff;
+    if (uuidSequence === 0) {
+      // Wait for next millisecond when 12-bit sequence overflows (4096 IDs/ms)
+      while (now <= lastUuidTimestamp) {
+        now = Date.now();
+      }
+      lastUuidTimestamp = now;
+    }
+  } else if (now > lastUuidTimestamp) {
+    lastUuidTimestamp = now;
+    const seed = getRandomBytes(1);
+    uuidSequence = seed[0] & 0x3f;
+  } else {
+    // Clock moved backwards: preserve monotonicity by keeping last timestamp and incrementing sequence
+    now = lastUuidTimestamp;
+    uuidSequence = (uuidSequence + 1) & 0x0fff;
+    if (uuidSequence === 0) {
+      lastUuidTimestamp += 1;
+      now = lastUuidTimestamp;
+    }
+  }
+
+  const bytes = getRandomBytes(16);
+
+  // 48-bit big-endian Unix epoch timestamp in milliseconds
+  bytes[0] = Math.floor(now / 0x10000000000) & 0xff;
+  bytes[1] = Math.floor(now / 0x100000000) & 0xff;
+  bytes[2] = Math.floor(now / 0x1000000) & 0xff;
+  bytes[3] = Math.floor(now / 0x10000) & 0xff;
+  bytes[4] = Math.floor(now / 0x100) & 0xff;
+  bytes[5] = now & 0xff;
+
+  // Version 7 (0b0111) + high 4 bits of monotonic 12-bit sequence (rand_a)
+  bytes[6] = 0x70 | ((uuidSequence >> 8) & 0x0f);
+  bytes[7] = uuidSequence & 0xff;
+
+  // Variant RFC 4122/9562 (0b10xx)
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+  return (
+    HEX_TABLE[bytes[0]] +
+    HEX_TABLE[bytes[1]] +
+    HEX_TABLE[bytes[2]] +
+    HEX_TABLE[bytes[3]] +
+    '-' +
+    HEX_TABLE[bytes[4]] +
+    HEX_TABLE[bytes[5]] +
+    '-' +
+    HEX_TABLE[bytes[6]] +
+    HEX_TABLE[bytes[7]] +
+    '-' +
+    HEX_TABLE[bytes[8]] +
+    HEX_TABLE[bytes[9]] +
+    '-' +
+    HEX_TABLE[bytes[10]] +
+    HEX_TABLE[bytes[11]] +
+    HEX_TABLE[bytes[12]] +
+    HEX_TABLE[bytes[13]] +
+    HEX_TABLE[bytes[14]] +
+    HEX_TABLE[bytes[15]]
+  );
+}

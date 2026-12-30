@@ -1,0 +1,17 @@
+{
+  "name": "mercadin",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Mercadin — local-first open-source POS and inventory manager for neighborhood grocery stores",
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "build": "pnpm -r build",
+    "dev": "pnpm --filter @mercadin/pos dev"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}
