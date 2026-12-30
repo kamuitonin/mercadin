@@ -76,8 +76,8 @@ function assertApiKey(apiKey: string): string {
   return trimmed;
 }
 
-function buildEndpoint(model: string, apiKey: string): string {
-  return `${GEMINI_API_BASE_URL}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+function buildEndpoint(model: string): string {
+  return `${GEMINI_API_BASE_URL}/${encodeURIComponent(model)}:generateContent`;
 }
 
 function stripMarkdownJsonFence(text: string): string {
@@ -100,7 +100,7 @@ async function callGeminiAndValidate(options: {
     throw new AiProviderError('No fetch implementation is available in this runtime.');
   }
 
-  const endpoint = buildEndpoint(model, apiKey);
+  const endpoint = buildEndpoint(model);
   const payload = {
     systemInstruction: {
       parts: [{ text: SYSTEM_PROMPT }],
@@ -123,6 +123,7 @@ async function callGeminiAndValidate(options: {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
       },
       body: JSON.stringify(payload),
     });

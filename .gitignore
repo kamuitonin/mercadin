@@ -38,3 +38,6 @@ apps/pos/public/sql-wasm.wasm
 dist-standalone/
 mercadin.html
 *.mp4
+
+# Cloudflare CLI build output & local state
+.cloudflare/

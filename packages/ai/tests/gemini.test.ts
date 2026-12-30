@@ -59,7 +59,9 @@ describe('gemini stock extraction', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toContain(`/models/${DEFAULT_GEMINI_MODEL}:generateContent`);
-    expect(String(url)).toContain('key=test-api-key');
+    expect(String(url)).not.toContain('test-api-key');
+    expect(String(url)).not.toContain('key=');
+    expect((init?.headers as Record<string, string>)['x-goog-api-key']).toBe('test-api-key');
 
     const sentBody = JSON.parse(String(init?.body));
     expect(sentBody.generationConfig.responseMimeType).toBe('application/json');

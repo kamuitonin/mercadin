@@ -430,6 +430,20 @@ describe('AuthService', () => {
     expect(csv).toContain('"{""name"":""Café, \\""Especial\\""\\n500g""}"');
   });
 
+  it('neutralizes CSV formula injection in exported audit logs', async () => {
+    await auth.recordAuditLog({
+      actorUsername: '=HYPERLINK("http://evil")',
+      actorRole: 'staff',
+      action: 'sale.created',
+      entityType: 'sale',
+      entityId: '@SUM(A1)',
+    });
+
+    const csv = await auth.exportAuditLogsCsv({ action: 'sale.created' });
+    expect(csv).toContain('"\'=HYPERLINK(""http://evil"")"');
+    expect(csv).toContain("'@SUM(A1)");
+  });
+
   it('filters and paginates audit logs', async () => {
     await auth.recordAuditLog({ actorUsername: 'ana', actorRole: 'staff', action: 'sale.created', entityType: 'sale', entityId: 's-1', metadata: { note: 'pix' } });
     await auth.recordAuditLog({ actorUsername: 'carlos', actorRole: 'manager', action: 'sale.voided', entityType: 'sale', entityId: 's-1', metadata: { note: 'erro' } });

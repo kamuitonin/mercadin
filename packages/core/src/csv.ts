@@ -862,15 +862,19 @@ export function buildImportPreview(
 }
 
 function escapeCsvCell(value: string, delimiter: ',' | ';'): string {
-  if (
-    value.includes(delimiter) ||
-    value.includes('"') ||
-    value.includes('\n') ||
-    value.includes('\r')
-  ) {
-    return `"${value.replace(/"/g, '""')}"`;
+  let safe = value;
+  if (/^[=+\-@\t\r]/.test(safe) && !/^[+-]\d+(?:[.,]\d+)?$/.test(safe)) {
+    safe = `'${safe}`;
   }
-  return value;
+  if (
+    safe.includes(delimiter) ||
+    safe.includes('"') ||
+    safe.includes('\n') ||
+    safe.includes('\r')
+  ) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
 }
 
 function formatCentsForCsv(cents: number, delimiter: ',' | ';'): string {

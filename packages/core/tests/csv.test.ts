@@ -446,4 +446,29 @@ describe('exportProductsToCsv & generateMercadinCsvTemplate round-trip', () => {
       expect(preview[1].data?.unit).toBe('kg');
     }
   });
+
+  it('neutralizes CSV formula injection while keeping negative numeric stock intact', () => {
+    const exported = exportProductsToCsv(
+      [
+        {
+          name: "=CMD|' /C calc'!A0",
+          sku: '+1+1',
+          ean: '@SUM(A1)',
+          priceCents: 1000,
+          costCents: 500,
+          stockMilli: -2500,
+          unit: 'kg',
+          minStockMilli: 0,
+          isFavorite: false,
+          imageUrl: null,
+        },
+      ],
+      ';',
+    );
+
+    expect(exported).toContain("'=CMD|' /C calc'!A0");
+    expect(exported).toContain("'+1+1");
+    expect(exported).toContain("'@SUM(A1)");
+    expect(exported).toContain(';-2,500;kg;');
+  });
 });

@@ -203,7 +203,10 @@ function sortPermissions(perms: Iterable<Permission>): Permission[] {
 }
 
 function escapeCsvCell(value: string | null | undefined): string {
-  const str = value ?? '';
+  let str = value ?? '';
+  if (/^[=+\-@\t\r]/.test(str) && !/^[+-]\d+(?:[.,]\d+)?$/.test(str)) {
+    str = `'${str}`;
+  }
   if (str.includes('"') || str.includes(',') || str.includes('\r') || str.includes('\n')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
