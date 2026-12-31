@@ -9,16 +9,16 @@
 - [x] T004 Levantar stack, pacotes, banco, variáveis de ambiente e comandos
 - [x] T005 Registrar resultado do baseline (`typecheck`, `test`, `build`) em `docs/inventory-mvp-v0.1.md`
 - [x] T006 Inicializar Spec-Kit e separar specs `001-mercadin-open-source` e `002-gcp-pilot`
-- [ ] T007 Revisão e aprovação do mantenedor antes de iniciar a Fase 2
+- [x] T007 Revisão e aprovação do mantenedor antes de iniciar a Fase 2
 
 ## Fase 2 — Skills e Ferramentas de Evolução
-- [ ] T008 Verificar skills já instaladas no ambiente
-- [ ] T009 Integrar/instalar Ponytail (`dietrichgebert/ponytail`)
-- [ ] T010 Integrar/instalar Impeccable (`pbakaus/impeccable`)
-- [ ] T011 Integrar/instalar `logo-design-skill` (`kaankiziltug`)
-- [ ] T012 Configurar **Playwright** (E2E) no workspace
-- [ ] T013 Avaliar e integrar **Graphify** ou **Archify** para mapa de arquitetura do monorepo
-- [ ] T014 Criar `docs/skills-workflow.md` (excluindo Tasteskill por ora)
+- [x] T008 Verificar skills já instaladas no ambiente
+- [x] T009 Integrar/instalar Ponytail (`dietrichgebert/ponytail`)
+- [x] T010 Integrar/instalar Impeccable (`pbakaus/impeccable`)
+- [x] T011 Integrar/instalar `logo-design-skill` (`kaankiziltug`)
+- [x] T012 Configurar **Playwright** (E2E) no workspace
+- [x] T013 Avaliar e integrar **Graphify** ou **Archify** para mapa de arquitetura do monorepo
+- [x] T014 Criar `docs/skills-workflow.md` (excluindo Tasteskill por ora)
 
 ## Fase 3 — Identidade Visual (Logo, Tipografia e Tokens)
 - [ ] T015 Propor e criar logotipo SVG (claro, escuro, ícone quadrado e favicon)
