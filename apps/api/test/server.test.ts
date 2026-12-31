@@ -22,7 +22,7 @@ const activeContexts: TestContext[] = [];
 
 async function startTestServer(
   overrides: Partial<ApiConfig> = {},
-  options: { useFileDb?: boolean; withStatic?: boolean } = {},
+  options: { useFileDb?: boolean; withStatic?: boolean; fetchImpl?: typeof fetch } = {},
 ): Promise<TestContext> {
   const needsTemp = options.useFileDb || options.withStatic;
   const tempDir = needsTemp ? await fs.mkdtemp(path.join(os.tmpdir(), 'mercadin-api-')) : undefined;
@@ -49,7 +49,15 @@ async function startTestServer(
   const logger = createLogger('error', { write: () => {} });
   const storage = new LocalDiskSnapshotStorage(snapDir);
 
-  const server = createApiServer({ config, db, service, storage, logger, dbPath });
+  const server = createApiServer({
+    config,
+    db,
+    service,
+    storage,
+    logger,
+    dbPath,
+    fetchImpl: options.fetchImpl,
+  });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
 
@@ -208,5 +216,172 @@ describe('apps/api HTTP server', () => {
       req.on('error', reject);
     });
     expect(traversalStatus).toBe(400);
+  });
+
+  it('proxies AI extraction when configured, fails closed when unset, and rate limits', async () => {
+    const unconfigured = await startTestServer({ geminiApiKey: null });
+    const infoClosed = (await (await fetch(`${unconfigured.baseUrl}/api/v1/info`)).json()) as {
+      aiProxyEnabled: boolean;
+    };
+    expect(infoClosed.aiProxyEnabled).toBe(false);
+    expect(
+      (
+        await fetch(`${unconfigured.baseUrl}/api/v1/ai/extract`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'text', text: '2x Leite 1L' }),
+        })
+      ).status,
+    ).toBe(503);
+
+    const fakeDraft = {
+      supplierName: 'Distribuidora Teste',
+      documentDate: null,
+      rawNotes: null,
+      items: [
+        {
+          rawName: 'Leite 1L',
+          ean: null,
+          unit: 'un',
+          quantity: 2,
+          packageCount: null,
+          unitsPerPackage: null,
+          unitCostCents: 450,
+          totalCostCents: 900,
+          confidence: 0.9,
+          notes: null,
+        },
+      ],
+    };
+    const mockFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify(fakeDraft) }] } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+
+    const configured = await startTestServer(
+      { geminiApiKey: 'test-gemini-key-123', geminiModel: 'gemini-2.5-flash-lite', aiRateLimitMax: 1 },
+      { fetchImpl: mockFetch },
+    );
+
+    const bad = await fetch(`${configured.baseUrl}/api/v1/ai/extract`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'text', text: '' }),
+    });
+    expect(bad.status).toBe(400);
+
+    const ok = await fetch(`${configured.baseUrl}/api/v1/ai/extract`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'text', text: '2x Leite 1L R$ 4,50' }),
+    });
+    expect(ok.status).toBe(429);
+
+    const configuredAllow2 = await startTestServer(
+      { geminiApiKey: 'test-gemini-key-123', geminiModel: 'gemini-2.5-flash-lite', aiRateLimitMax: 2 },
+      { fetchImpl: mockFetch },
+    );
+    const success = await fetch(`${configuredAllow2.baseUrl}/api/v1/ai/extract`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'text', text: '2x Leite 1L R$ 4,50' }),
+    });
+    expect(success.status).toBe(200);
+    const body = (await success.json()) as {
+      provider: string;
+      model: string;
+      requiresHumanReview: boolean;
+      draft: { items: Array<{ rawName: string }> };
+    };
+    expect(body.provider).toBe('proxy');
+    expect(body.model).toBe('gemini-2.5-flash-lite');
+    expect(body.requiresHumanReview).toBe(true);
+    expect(body.draft.items[0]?.rawName).toBe('Leite 1L');
+  });
+
+  it('creates sanitized GitHub issues for feature requests and enforces rate limits', async () => {
+    const closed = await startTestServer({ githubIssuesToken: null, githubIssuesRepo: null });
+    expect(
+      (
+        await fetch(`${closed.baseUrl}/api/v1/feature-requests`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: 'Filtro por categoria',
+            description: 'Gostaria de filtrar produtos por categoria no PDV.',
+            category: 'pos',
+          }),
+        })
+      ).status,
+    ).toBe(503);
+
+    let capturedTitle = '';
+    let capturedBodyText = '';
+    let capturedLabels: string[] = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as {
+        title: string;
+        body: string;
+        labels: string[];
+      };
+      capturedTitle = payload.title;
+      capturedBodyText = payload.body;
+      capturedLabels = payload.labels;
+      return new Response(
+        JSON.stringify({ number: 42, html_url: 'https://github.com/owner/repo/issues/42' }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const open = await startTestServer(
+      {
+        githubIssuesToken: 'test-github-token-123',
+        githubIssuesRepo: 'owner/repo',
+        featureRequestRateLimitMax: 2,
+      },
+      { fetchImpl: mockFetch },
+    );
+
+    const invalid = await fetch(`${open.baseUrl}/api/v1/feature-requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Bot test',
+        description: 'Should be rejected by honeypot field check.',
+        website: 'https://spam.example',
+      }),
+    });
+    expect(invalid.status).toBe(400);
+
+    const created = await fetch(`${open.baseUrl}/api/v1/feature-requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Modo atalho @admin\u0007',
+        description: 'Pedir ajuda para @everyone abrir o caixa rapido.',
+        category: 'cash',
+        appVersion: '0.1.0',
+      }),
+    });
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as { issueNumber: number; issueUrl: string };
+    expect(createdBody.issueNumber).toBe(42);
+    expect(capturedTitle).toBe('[Feature] Modo atalho `@admin`');
+    expect(capturedLabels).toEqual(['feature-request', 'triage:pending']);
+    expect(capturedBodyText).toContain('`@everyone`');
+    expect(capturedBodyText).not.toContain('\u0007');
+
+    const limited = await fetch(`${open.baseUrl}/api/v1/feature-requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Outra sugestao valida',
+        description: 'Descricao com mais de dez caracteres para teste.',
+      }),
+    });
+    expect(limited.status).toBe(429);
   });
 });

@@ -80,4 +80,42 @@ test.describe('AI Entry and Admin contract', () => {
     await expect(navPt.getByRole('button', { name: 'Produtos & Estoque' })).toBeVisible();
     await expect(navPt.getByRole('button', { name: 'Visão do Dia' })).toBeVisible();
   });
+
+  test('checks for updates opt-in via mocked GitHub Releases API and opens feature request modal', async ({ page }) => {
+    await page.route('https://api.github.com/repos/kamuitonin/mercadin/releases/latest', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          tag_name: 'v0.2.0',
+          name: 'Mercadin 0.2.0',
+          html_url: 'https://github.com/kamuitonin/mercadin/releases/tag/v0.2.0',
+          body: 'Nova versão com melhorias de desempenho.',
+          published_at: '2026-12-31T12:00:00Z',
+        }),
+      });
+    });
+
+    await page.goto('/');
+    const nav = page.getByRole('navigation', { name: 'Navegação principal' });
+    await expect(nav).toBeVisible({ timeout: 30_000 });
+
+    // Open Feature Request modal from sidebar
+    await page.getByTestId('sidebar-feature-request-btn').click();
+    await expect(page.getByTestId('feature-request-modal')).toBeVisible();
+    await page.getByRole('button', { name: 'Cancelar' }).click();
+    await expect(page.getByTestId('feature-request-modal')).toBeHidden();
+
+    // Check for updates manually from Admin
+    await nav.getByRole('button', { name: 'Admin' }).click();
+    await expect(page.getByTestId('admin-updates-section')).toBeVisible();
+    await page.getByTestId('admin-update-optin-checkbox').check();
+    await page.getByTestId('admin-check-updates-btn').click();
+
+    await expect(page.getByTestId('update-notifier-modal')).toBeVisible();
+    await expect(page.getByTestId('update-prompt-text')).toContainText('v0.1.0');
+    await expect(page.getByTestId('update-prompt-text')).toContainText('v0.2.0');
+    await page.getByTestId('update-notifier-modal').getByRole('button', { name: 'Fechar' }).first().click();
+    await expect(page.getByTestId('sidebar-update-badge')).toContainText('v0.2.0');
+  });
 });

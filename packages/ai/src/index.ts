@@ -50,6 +50,14 @@ export {
 } from './matcher.js';
 
 export {
+  DEFAULT_AI_PROXY_URL,
+  extractStockViaProxy,
+  type ExtractStockViaProxyOptions,
+  type ProxyExtractionResult,
+} from './proxy.js';
+
+export {
   createStockEntryDraft,
+  type AiFallbackConfig,
   type CreateStockEntryDraftOptions,
 } from './draft.js';

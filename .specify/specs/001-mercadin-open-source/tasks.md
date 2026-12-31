@@ -47,7 +47,8 @@
 - [ ] T032 Solicitar confirmação explícita antes de alterar visibilidade pública do repositório
 
 ## Fase 7 — IA de Baixo Custo, Feature Requests e Triagem Autônoma (MCP)
-- [ ] T033 Implementar proxy Gemini API (tier gratuito / Flash-Lite ou Flash) em `apps/api` com rate limiting + fallback BYOK/Ollama em `@mercadin/ai`
-- [ ] T034 Implementar formulário in-app de Feature Requests -> endpoint sanitizado -> GitHub Issues (`feature-request`, `triage:pending`)
-- [ ] T035 Criar ADR e scaffold do servidor MCP de triagem (`packages/mcp-triage`)
-- [ ] T036 Documentar fluxo de aprovação explícita (`approved-for-agents` ou confirmação no Antigravity) e delegação aos agentes
+- [x] T033 Implementar proxy Gemini API (tier gratuito / Flash-Lite ou Flash) em `apps/api` com rate limiting + fallback BYOK/Ollama em `@mercadin/ai`
+- [x] T034 Implementar formulário in-app de Feature Requests -> endpoint sanitizado -> GitHub Issues (`feature-request`, `triage:pending`)
+- [x] T035 Criar ADR e scaffold do servidor MCP de triagem (`packages/mcp-triage`)
+- [x] T036 Documentar fluxo de aprovação explícita (`approved-for-agents` ou confirmação no Antigravity) e delegação aos agentes
+- [x] T037 Implementar notificador discreto de novas versões in-app (consulta leve e opt-in à API pública de GitHub Releases com cache 24h, offline-safe, `CHANGELOG.md` e prompt de atualização segura assistida por IA)

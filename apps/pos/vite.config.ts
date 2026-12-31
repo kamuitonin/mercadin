@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
+const pkg = require('./package.json') as { version?: string };
 
 function copySqlWasmPlugin(): Plugin {
   const copyWasm = () => {
@@ -31,6 +32,9 @@ function copySqlWasmPlugin(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(pkg.version ?? '0.1.0'),
+  },
   plugins: [vue(), copySqlWasmPlugin()],
   optimizeDeps: {
     exclude: ['sql.js'],

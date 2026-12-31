@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
+import {
+  AiProviderError,
+  AiValidationError,
+  extractStockFromImage,
+  extractStockFromText,
+} from '@mercadin/ai';
 import type { DbAdapter, MercadinService } from '@mercadin/core';
 import { z } from 'zod';
 import type { ApiConfig } from './config.js';
@@ -45,6 +51,37 @@ const CreateProductBodySchema = z.object({
   isTaxable: z.boolean().optional(),
   taxRateBps: z.number().int().min(0).max(100_000).optional(),
 });
+
+const AiExtractBodySchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('text'),
+    text: z.string().trim().min(1).max(20_000),
+  }),
+  z.object({
+    kind: z.literal('image'),
+    imageBase64: z.string().trim().min(1).max(6_000_000),
+    mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+    extraInstructions: z.string().trim().max(500).optional(),
+  }),
+]);
+
+const FeatureRequestBodySchema = z.object({
+  title: z.string().trim().min(5).max(120),
+  description: z.string().trim().min(10).max(2000),
+  category: z.enum(['pos', 'stock', 'cash', 'customers', 'ai', 'other']).default('other'),
+  contact: z.string().trim().max(120).optional(),
+  appVersion: z.string().trim().max(32).optional(),
+  website: z.string().max(0).optional(),
+});
+
+const GITHUB_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+export function sanitizeIssueText(input: string): string {
+  // Strip ASCII control chars and wrap @mentions in backticks to avoid mention spam.
+  return input
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .replace(/(^|[\s(])@([a-zA-Z0-9-]+)/g, '$1`@$2`');
+}
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -111,11 +148,13 @@ export interface ApiServerOptions {
   storage: SnapshotStorage;
   logger: Logger;
   dbPath?: string;
+  fetchImpl?: typeof fetch;
 }
 
 export function createApiServer(options: ApiServerOptions): http.Server {
   const { config, db, service, storage, logger } = options;
   const dbPath = options.dbPath ?? config.databasePath;
+  const fetchFn = options.fetchImpl ?? globalThis.fetch;
   const startedAt = Date.now();
   const staticRoot = config.staticDir ? path.resolve(config.staticDir) : null;
 
@@ -123,6 +162,11 @@ export function createApiServer(options: ApiServerOptions): http.Server {
   const sensitiveLimiter = new RateLimiter(
     config.rateLimitWindowMs,
     config.rateLimitSensitiveMax,
+  );
+  const aiLimiter = new RateLimiter(config.rateLimitWindowMs, config.aiRateLimitMax);
+  const featureRequestLimiter = new RateLimiter(
+    config.rateLimitWindowMs,
+    config.featureRequestRateLimitMax,
   );
 
   const checkRateLimit = (
@@ -232,6 +276,154 @@ export function createApiServer(options: ApiServerOptions): http.Server {
             version: API_VERSION,
             storage: storage.name,
             authProtectedSnapshots: Boolean(config.apiAdminToken),
+            aiProxyEnabled: Boolean(config.geminiApiKey),
+            aiProxyModel: config.geminiApiKey ? config.geminiModel : null,
+            featureRequestsEnabled: Boolean(config.githubIssuesToken && config.githubIssuesRepo),
+          });
+          return;
+        }
+
+        if (pathname === '/api/v1/ai/extract' && method === 'POST') {
+          if (!checkRateLimit(res, aiLimiter, `ai:${clientIp}`)) {
+            return;
+          }
+          if (!config.geminiApiKey) {
+            sendJson(res, 503, {
+              error: 'Server AI proxy is not configured (GEMINI_API_KEY missing). Use BYOK or Ollama.',
+            });
+            return;
+          }
+          const rawBody = await readJsonBody(req, 8_000_000);
+          const parsedBody = AiExtractBodySchema.safeParse(rawBody);
+          if (!parsedBody.success) {
+            sendJson(res, 400, { error: formatZodError(parsedBody.error) });
+            return;
+          }
+          try {
+            const draft =
+              parsedBody.data.kind === 'text'
+                ? await extractStockFromText({
+                    apiKey: config.geminiApiKey,
+                    model: config.geminiModel,
+                    text: parsedBody.data.text,
+                    fetchImpl: fetchFn,
+                  })
+                : await extractStockFromImage({
+                    apiKey: config.geminiApiKey,
+                    model: config.geminiModel,
+                    imageBase64: parsedBody.data.imageBase64,
+                    mimeType: parsedBody.data.mimeType,
+                    extraInstructions: parsedBody.data.extraInstructions,
+                    fetchImpl: fetchFn,
+                  });
+            sendJson(res, 200, {
+              provider: 'proxy',
+              model: config.geminiModel,
+              requiresHumanReview: true,
+              draft,
+            });
+          } catch (err) {
+            if (err instanceof AiValidationError) {
+              sendJson(res, 422, { error: err.message });
+              return;
+            }
+            if (err instanceof AiProviderError) {
+              logger.error('ai_proxy_upstream_error', {
+                requestId,
+                status: err.status ?? null,
+              });
+              sendJson(res, 502, { error: 'Upstream AI provider error' });
+              return;
+            }
+            throw err;
+          }
+          return;
+        }
+
+        if (pathname === '/api/v1/feature-requests' && method === 'POST') {
+          if (!checkRateLimit(res, featureRequestLimiter, `fr:${clientIp}`)) {
+            return;
+          }
+          const rawBody = await readJsonBody(req, 32_768);
+          const parsedBody = FeatureRequestBodySchema.safeParse(rawBody);
+          if (!parsedBody.success) {
+            sendJson(res, 400, { error: formatZodError(parsedBody.error) });
+            return;
+          }
+          if (!config.githubIssuesToken || !config.githubIssuesRepo) {
+            sendJson(res, 503, {
+              error: 'Feature requests endpoint is not configured on this server.',
+            });
+            return;
+          }
+          if (!GITHUB_REPO_PATTERN.test(config.githubIssuesRepo)) {
+            logger.error('feature_requests_invalid_repo_config', { requestId });
+            sendJson(res, 500, { error: 'Server feature requests repository is misconfigured.' });
+            return;
+          }
+
+          const title = sanitizeIssueText(parsedBody.data.title);
+          const description = sanitizeIssueText(parsedBody.data.description);
+          const contact = parsedBody.data.contact
+            ? sanitizeIssueText(parsedBody.data.contact)
+            : null;
+          const appVersion = parsedBody.data.appVersion
+            ? sanitizeIssueText(parsedBody.data.appVersion)
+            : 'unknown';
+
+          const markdownBody = [
+            `**Categoria:** ${parsedBody.data.category}`,
+            `**Versão do app:** ${appVersion}`,
+            contact ? `**Contato (opcional):** ${contact}` : null,
+            '',
+            '### Descrição',
+            description,
+            '',
+            '---',
+            '_Enviado pelo formulário in-app do Mercadin._',
+          ]
+            .filter((line): line is string => line !== null)
+            .join('\n');
+
+          let ghRes: Response;
+          try {
+            ghRes = await fetchFn(
+              `https://api.github.com/repos/${config.githubIssuesRepo}/issues`,
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${config.githubIssuesToken}`,
+                  Accept: 'application/vnd.github+json',
+                  'X-GitHub-Api-Version': '2022-11-28',
+                  'User-Agent': 'mercadin-api',
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  title: `[Feature] ${title}`,
+                  body: markdownBody,
+                  labels: ['feature-request', 'triage:pending'],
+                }),
+              },
+            );
+          } catch {
+            logger.error('feature_requests_github_network_error', { requestId });
+            sendJson(res, 502, { error: 'Failed to reach GitHub Issues API.' });
+            return;
+          }
+
+          if (!ghRes.ok) {
+            logger.error('feature_requests_github_http_error', {
+              requestId,
+              status: ghRes.status,
+            });
+            sendJson(res, 502, { error: 'GitHub Issues API rejected the request.' });
+            return;
+          }
+
+          const ghData = (await ghRes.json()) as { number?: number; html_url?: string };
+          sendJson(res, 201, {
+            issueNumber: ghData.number ?? null,
+            issueUrl: ghData.html_url ?? null,
           });
           return;
         }

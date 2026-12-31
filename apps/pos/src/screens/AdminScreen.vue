@@ -14,11 +14,13 @@ import {
   Globe,
   ImagePlus,
   Mail,
+  MessageSquarePlus,
   Monitor,
   Moon,
   Phone,
   Play,
   Plus,
+  RefreshCw,
   Save,
   Send,
   ShieldAlert,
@@ -37,6 +39,13 @@ import {
   type ColorMode,
 } from '../composables/useStoreSettings';
 import { resizeImageFileToDataUrl } from '../lib/image';
+import {
+  checkForAppUpdate,
+  getCurrentAppVersion,
+  isUpdateCheckEnabled,
+  setUpdateCheckEnabled,
+  type ReleaseInfo,
+} from '../lib/updateChecker';
 import LoyaltyAdminSection from '../components/LoyaltyAdminSection.vue';
 
 const BUILTIN_IDS = new Set(['cash', 'pix', 'card']);
@@ -76,8 +85,36 @@ const props = withDefaults(
 const emit = defineEmits<{
   'open-simulation': [];
   'open-access-control': [];
+  'open-feature-request': [];
+  'open-update-modal': [latest: ReleaseInfo];
   notify: [message: string, tone?: 'success' | 'warning' | 'error'];
 }>();
+
+const currentVersion = getCurrentAppVersion();
+const updateCheckOptIn = ref(isUpdateCheckEnabled());
+const checkingUpdates = ref(false);
+
+function handleToggleUpdateOptIn(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked;
+  updateCheckOptIn.value = checked;
+  setUpdateCheckEnabled(checked);
+}
+
+async function handleCheckUpdatesNow() {
+  checkingUpdates.value = true;
+  try {
+    const result = await checkForAppUpdate({ force: true });
+    if (result.status === 'update-available' && result.latest) {
+      emit('open-update-modal', result.latest);
+    } else if (result.status === 'up-to-date') {
+      emit('notify', t('updates.upToDate', { version: currentVersion }), 'success');
+    } else {
+      emit('notify', t('updates.offline'), 'warning');
+    }
+  } finally {
+    checkingUpdates.value = false;
+  }
+}
 
 const { settings, updateSettings, t, language, colorMode, setColorMode } =
   useStoreSettings();
@@ -943,6 +980,61 @@ const hasWebhookUrl = computed(() => webhookUrl.value.trim().length > 0);
             <Play class="h-4 w-4 text-ink-muted" />
             {{ t('sim.button') }}
           </button>
+        </div>
+      </section>
+
+      <!-- Updates & Community -->
+      <section
+        class="grid grid-cols-1 gap-6 py-7 lg:grid-cols-3"
+        data-testid="admin-updates-section"
+      >
+        <div>
+          <h2 class="text-sm font-semibold text-ink-primary">
+            {{ t('updates.sectionTitle') }}
+          </h2>
+          <p class="mt-1 text-xs leading-relaxed text-ink-muted">
+            {{ t('updates.sectionDesc') }}
+          </p>
+          <p class="mt-2 font-mono text-[11px] text-ink-muted">
+            {{ t('updates.currentVersion') }}: v{{ currentVersion }}
+          </p>
+        </div>
+        <div class="lg:col-span-2 space-y-3">
+          <label
+            class="flex items-start gap-3 rounded-lg border border-border-hairline bg-surface-card px-4 py-3 cursor-pointer hover:border-border-strong transition"
+          >
+            <input
+              type="checkbox"
+              :checked="updateCheckOptIn"
+              class="mt-0.5 h-4 w-4 rounded border-border-strong accent-[var(--brand-accent)]"
+              data-testid="admin-update-optin-checkbox"
+              @change="handleToggleUpdateOptIn"
+            />
+            <span class="text-sm font-medium text-ink-primary">
+              {{ t('updates.optInLabel') }}
+            </span>
+          </label>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              :disabled="checkingUpdates"
+              class="inline-flex items-center gap-2 rounded-lg border border-border-hairline bg-surface-card px-4 py-2 text-sm font-semibold text-ink-secondary hover:border-[var(--brand-accent)] hover:text-ink-primary disabled:opacity-50 transition"
+              data-testid="admin-check-updates-btn"
+              @click="void handleCheckUpdatesNow()"
+            >
+              <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': checkingUpdates }" />
+              {{ checkingUpdates ? t('updates.checking') : t('updates.checkNowBtn') }}
+            </button>
+            <button
+              type="button"
+              class="inline-flex items-center gap-2 rounded-lg border border-border-hairline bg-surface-card px-4 py-2 text-sm font-semibold text-ink-secondary hover:border-[var(--brand-accent)] hover:text-ink-primary transition"
+              data-testid="admin-feature-request-btn"
+              @click="emit('open-feature-request')"
+            >
+              <MessageSquarePlus class="h-4 w-4 text-[var(--brand-accent-text)]" />
+              {{ t('featureReq.sidebarBtn') }}
+            </button>
+          </div>
         </div>
       </section>
     </div>

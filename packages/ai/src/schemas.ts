@@ -87,7 +87,7 @@ export type StockEntryDraftInput =
       extraInstructions?: string;
     };
 
-export type AiProvider = 'gemini' | 'ollama';
+export type AiProvider = 'gemini' | 'ollama' | 'proxy';
 
 export interface StockEntryDraft {
   provider: AiProvider;

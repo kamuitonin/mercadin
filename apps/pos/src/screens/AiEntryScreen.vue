@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import {
+  DEFAULT_AI_PROXY_URL,
   DEFAULT_OLLAMA_BASE_URL,
   DEFAULT_OLLAMA_MODEL,
   checkOllamaConnection,
@@ -20,6 +21,7 @@ import {
   Image as ImageIcon,
   KeyRound,
   RefreshCw,
+  Server,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -33,7 +35,16 @@ import { buildSimulatedAiDraft } from '../lib/simulation';
 const API_KEY_STORAGE = 'mercadin_gemini_api_key';
 const OLLAMA_URL_STORAGE = 'mercadin_ollama_base_url';
 const OLLAMA_MODEL_STORAGE = 'mercadin_ollama_model';
+const AI_PROXY_URL_STORAGE = 'mercadin_ai_proxy_url';
 const AI_PROVIDER_STORAGE = 'mercadin_ai_provider';
+
+const DEFAULT_PROXY_ENDPOINT = (() => {
+  const base = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '').replace(
+    /\/$/,
+    '',
+  );
+  return base ? `${base}${DEFAULT_AI_PROXY_URL}` : DEFAULT_AI_PROXY_URL;
+})();
 
 const props = withDefaults(
   defineProps<{
@@ -111,10 +122,15 @@ const { currencySymbol, t, language } = useStoreSettings();
 const { can } = useAuth();
 const canUseAi = computed(() => can('ai.entry'));
 
-const provider = ref<AiProvider>(
-  readStorage(AI_PROVIDER_STORAGE, 'gemini') === 'ollama' ? 'ollama' : 'gemini',
-);
+function readInitialProvider(): AiProvider {
+  const saved = readStorage(AI_PROVIDER_STORAGE, 'gemini');
+  if (saved === 'ollama' || saved === 'proxy') return saved;
+  return 'gemini';
+}
+
+const provider = ref<AiProvider>(readInitialProvider());
 const apiKey = ref(readStorage(API_KEY_STORAGE, ''));
+const proxyUrl = ref(readStorage(AI_PROXY_URL_STORAGE, DEFAULT_PROXY_ENDPOINT));
 const showKey = ref(false);
 
 const ollamaUrl = ref(readStorage(OLLAMA_URL_STORAGE, DEFAULT_OLLAMA_BASE_URL));
@@ -145,9 +161,11 @@ watch(
 );
 
 const hasGeminiKey = computed(() => apiKey.value.trim().length > 0);
-const canExtract = computed(() =>
-  provider.value === 'ollama' ? ollamaUrl.value.trim().length > 0 : hasGeminiKey.value,
-);
+const canExtract = computed(() => {
+  if (provider.value === 'ollama') return ollamaUrl.value.trim().length > 0;
+  if (provider.value === 'proxy') return proxyUrl.value.trim().length > 0;
+  return hasGeminiKey.value;
+});
 
 function handleSelectProvider(next: AiProvider) {
   provider.value = next;
@@ -182,6 +200,15 @@ function handleSaveOllamaModel(val: string) {
   ollamaModel.value = val;
   try {
     window.localStorage.setItem(OLLAMA_MODEL_STORAGE, val.trim());
+  } catch {
+    // ignore
+  }
+}
+
+function handleSaveProxyUrl(val: string) {
+  proxyUrl.value = val;
+  try {
+    window.localStorage.setItem(AI_PROXY_URL_STORAGE, val.trim());
   } catch {
     // ignore
   }
@@ -254,12 +281,22 @@ async function handleExtract() {
             input,
             catalogProducts: props.products,
           })
-        : await createStockEntryDraft({
-            provider: 'gemini',
-            apiKey: apiKey.value.trim(),
-            input,
-            catalogProducts: props.products,
-          });
+        : provider.value === 'proxy'
+          ? await createStockEntryDraft({
+              provider: 'proxy',
+              proxyUrl: proxyUrl.value.trim() || DEFAULT_PROXY_ENDPOINT,
+              fallback: hasGeminiKey.value
+                ? { provider: 'gemini', apiKey: apiKey.value.trim() }
+                : undefined,
+              input,
+              catalogProducts: props.products,
+            })
+          : await createStockEntryDraft({
+              provider: 'gemini',
+              apiKey: apiKey.value.trim(),
+              input,
+              catalogProducts: props.products,
+            });
 
     draft.value = result;
     rows.value = draftToRows(result);
@@ -364,7 +401,7 @@ async function handleCommit() {
       </div>
 
       <!-- Provider Selector -->
-      <div class="grid grid-cols-2 gap-1.5 rounded-md bg-surface-subtle p-1 max-w-md">
+      <div class="grid grid-cols-3 gap-1.5 rounded-md bg-surface-subtle p-1 max-w-xl">
         <button
           type="button"
           class="inline-flex items-center justify-center gap-1.5 rounded-[4px] py-2 text-sm font-bold transition"
@@ -383,6 +420,20 @@ async function handleCommit() {
           type="button"
           class="inline-flex items-center justify-center gap-1.5 rounded-[4px] py-2 text-sm font-bold transition"
           :class="
+            provider === 'proxy'
+              ? 'bg-surface-card text-ink-primary'
+              : 'text-ink-secondary hover:text-ink-primary'
+          "
+          data-testid="ai-provider-proxy"
+          @click="handleSelectProvider('proxy')"
+        >
+          <Server class="h-4 w-4" />
+          {{ t('ai.providerProxy') }}
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center justify-center gap-1.5 rounded-[4px] py-2 text-sm font-bold transition"
+          :class="
             provider === 'ollama'
               ? 'bg-surface-card text-ink-primary'
               : 'text-ink-secondary hover:text-ink-primary'
@@ -396,7 +447,26 @@ async function handleCommit() {
       </div>
 
       <div
-        v-if="provider === 'gemini'"
+        v-if="provider === 'proxy'"
+        class="border-t border-border-hairline pt-4 space-y-2"
+      >
+        <label class="flex items-center gap-1.5 text-xs font-bold text-ink-secondary">
+          <Server class="h-3.5 w-3.5" />
+          {{ t('ai.proxyUrlLabel') }}
+        </label>
+        <input
+          type="text"
+          :value="proxyUrl"
+          placeholder="/api/v1/ai/extract"
+          class="w-full rounded-md border border-border-strong bg-surface-card px-3 py-2 text-sm font-mono text-ink-primary placeholder:text-ink-muted focus:border-[var(--brand-accent)] focus:outline-none"
+          data-testid="ai-proxy-url-input"
+          @input="handleSaveProxyUrl(($event.target as HTMLInputElement).value)"
+        />
+        <p class="text-[11px] text-ink-muted">{{ t('ai.proxyHint') }}</p>
+      </div>
+
+      <div
+        v-else-if="provider === 'gemini'"
         class="border-t border-border-hairline pt-4 space-y-2"
       >
         <label class="flex items-center gap-1.5 text-xs font-bold text-ink-secondary">

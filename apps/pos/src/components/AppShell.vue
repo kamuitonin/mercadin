@@ -3,6 +3,7 @@ import {
   computed,
   defineAsyncComponent,
   onBeforeUnmount,
+  onMounted,
   ref,
   watch,
   type Component,
@@ -18,10 +19,12 @@ import type {
 import type { StockEntryDraft } from '@mercadin/ai';
 import {
   ArrowLeft,
+  ArrowUpCircle,
   BarChart3,
   FlaskConical,
   LogOut,
   Menu,
+  MessageSquarePlus,
   Monitor,
   Moon,
   Package,
@@ -47,6 +50,13 @@ import {
   provideStoreSettings,
   type ColorMode,
 } from '../composables/useStoreSettings';
+import {
+  checkForAppUpdate,
+  getCurrentAppVersion,
+  getDismissedVersion,
+  isUpdateCheckEnabled,
+  type ReleaseInfo,
+} from '../lib/updateChecker';
 import PosScreen from '../screens/PosScreen.vue';
 
 const CashSessionScreen = defineAsyncComponent(
@@ -75,6 +85,12 @@ const LoginScreen = defineAsyncComponent(
 );
 const SimulationModal = defineAsyncComponent(
   () => import('./SimulationModal.vue'),
+);
+const FeatureRequestModal = defineAsyncComponent(
+  () => import('./FeatureRequestModal.vue'),
+);
+const UpdateNotifierModal = defineAsyncComponent(
+  () => import('./UpdateNotifierModal.vue'),
 );
 
 type TabId =
@@ -121,6 +137,32 @@ const savedPurchases = ref<SavedPurchaseWithItems[]>([]);
 const refreshTick = ref(0);
 const toast = ref<Toast | null>(null);
 const incomingAiDraft = ref<StockEntryDraft | null>(null);
+const showFeatureRequestModal = ref(false);
+const availableUpdate = ref<ReleaseInfo | null>(null);
+const dismissedVersion = ref<string | null>(getDismissedVersion());
+const showUpdateModal = ref(false);
+const currentAppVersion = getCurrentAppVersion();
+
+const visibleUpdate = computed(() =>
+  availableUpdate.value && availableUpdate.value.version !== dismissedVersion.value
+    ? availableUpdate.value
+    : null,
+);
+
+onMounted(() => {
+  if (!isUpdateCheckEnabled()) return;
+  void checkForAppUpdate().then((result) => {
+    if (result.status === 'update-available' && result.latest) {
+      availableUpdate.value = result.latest;
+    }
+  });
+});
+
+function handleOpenUpdateModal(latest: ReleaseInfo) {
+  availableUpdate.value = latest;
+  dismissedVersion.value = null;
+  showUpdateModal.value = true;
+}
 
 let toastTimer: number | null = null;
 let refreshSeq = 0;
@@ -482,6 +524,27 @@ const themeOptions: Array<{ mode: ColorMode; icon: Component; labelPt: string; l
           </button>
         </div>
 
+        <button
+          v-if="visibleUpdate"
+          type="button"
+          class="flex w-full items-center justify-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 transition"
+          data-testid="sidebar-update-badge"
+          @click="showUpdateModal = true"
+        >
+          <ArrowUpCircle class="h-3.5 w-3.5 shrink-0" />
+          {{ t('updates.badgeAvailable', { version: visibleUpdate.version }) }}
+        </button>
+
+        <button
+          type="button"
+          class="flex w-full items-center justify-center gap-1.5 rounded-md border border-white/10 bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-stone-300 hover:bg-white/[0.08] hover:text-white transition"
+          data-testid="sidebar-feature-request-btn"
+          @click="showFeatureRequestModal = true"
+        >
+          <MessageSquarePlus class="h-3.5 w-3.5 text-stone-400" />
+          {{ t('featureReq.sidebarBtn') }}
+        </button>
+
         <!-- Light / Dark / System Theme Toggle -->
         <div
           class="grid grid-cols-3 gap-0.5 rounded-md bg-white/[0.06] p-0.5"
@@ -699,6 +762,30 @@ const themeOptions: Array<{ mode: ColorMode; icon: Component; labelPt: string; l
             </button>
           </div>
 
+          <button
+            v-if="visibleUpdate"
+            type="button"
+            class="flex w-full items-center justify-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 transition"
+            data-testid="sidebar-update-badge"
+            @click="showUpdateModal = true"
+          >
+            <ArrowUpCircle class="h-3.5 w-3.5 shrink-0" />
+            {{ t('updates.badgeAvailable', { version: visibleUpdate.version }) }}
+          </button>
+
+          <button
+            type="button"
+            class="flex w-full items-center justify-center gap-1.5 rounded-md border border-white/10 bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-stone-300 hover:bg-white/[0.08] hover:text-white transition"
+            data-testid="sidebar-feature-request-btn"
+            @click="
+              sidebarOpen = false;
+              showFeatureRequestModal = true;
+            "
+          >
+            <MessageSquarePlus class="h-3.5 w-3.5 text-stone-400" />
+            {{ t('featureReq.sidebarBtn') }}
+          </button>
+
           <div
             class="grid grid-cols-3 gap-0.5 rounded-md bg-white/[0.06] p-0.5"
             role="group"
@@ -909,6 +996,8 @@ const themeOptions: Array<{ mode: ColorMode; icon: Component; labelPt: string; l
           :show-access-control-button="canAccessTab && !authEnabled"
           @open-simulation="handleOpenSimulationModal"
           @open-access-control="activeTab = 'access'"
+          @open-feature-request="showFeatureRequestModal = true"
+          @open-update-modal="handleOpenUpdateModal"
           @notify="notify"
         />
 
@@ -928,6 +1017,22 @@ const themeOptions: Array<{ mode: ColorMode; icon: Component; labelPt: string; l
       :on-delete-simulation="handleDeleteSimAndReturn"
       @jump-to="handleSimulationJump"
       @close="onSetShowSimulation(false)"
+    />
+
+    <!-- Feature Request Modal -->
+    <FeatureRequestModal
+      v-if="showFeatureRequestModal"
+      @close="showFeatureRequestModal = false"
+      @notify="notify"
+    />
+
+    <!-- Update Notifier Modal -->
+    <UpdateNotifierModal
+      v-if="showUpdateModal && availableUpdate"
+      :current-version="currentAppVersion"
+      :latest="availableUpdate"
+      @dismissed="(v) => (dismissedVersion = v)"
+      @close="showUpdateModal = false"
     />
 
     <!-- Bottom-Center Charcoal Toast -->

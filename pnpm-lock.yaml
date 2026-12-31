@@ -194,6 +194,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@mercadin/ai':
+        specifier: workspace:*
+        version: link:../../packages/ai
       '@mercadin/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -310,6 +313,18 @@ importers:
       '@types/sql.js':
         specifier: ^1.4.9
         version: 1.16.1
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/node@22.20.8)(jiti@1.21.7)
+
+  packages/mcp-triage:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.0
+        version: 22.20.8
       typescript:
         specifier: ^5.8.3
         version: 5.9.3

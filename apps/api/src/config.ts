@@ -53,6 +53,12 @@ export const ApiConfigSchema = z.object({
   SNAPSHOT_S3_REGION: z.string().default('auto'),
   SNAPSHOT_S3_ACCESS_KEY_ID: OptionalString,
   SNAPSHOT_S3_SECRET_ACCESS_KEY: OptionalString,
+  GEMINI_API_KEY: OptionalString,
+  GEMINI_MODEL: z.string().trim().min(1).default('gemini-2.5-flash-lite'),
+  AI_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(15),
+  GITHUB_ISSUES_TOKEN: OptionalString,
+  GITHUB_ISSUES_REPO: OptionalString,
+  FEATURE_REQUEST_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(5),
 });
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -81,6 +87,12 @@ export interface ApiConfig {
   snapshotS3Region: string;
   snapshotS3AccessKeyId: string | null;
   snapshotS3SecretAccessKey: string | null;
+  geminiApiKey: string | null;
+  geminiModel: string;
+  aiRateLimitMax: number;
+  githubIssuesToken: string | null;
+  githubIssuesRepo: string | null;
+  featureRequestRateLimitMax: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
@@ -108,5 +120,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     snapshotS3Region: parsed.SNAPSHOT_S3_REGION,
     snapshotS3AccessKeyId: parsed.SNAPSHOT_S3_ACCESS_KEY_ID,
     snapshotS3SecretAccessKey: parsed.SNAPSHOT_S3_SECRET_ACCESS_KEY,
+    geminiApiKey: parsed.GEMINI_API_KEY,
+    geminiModel: parsed.GEMINI_MODEL,
+    aiRateLimitMax: parsed.AI_RATE_LIMIT_MAX,
+    githubIssuesToken: parsed.GITHUB_ISSUES_TOKEN,
+    githubIssuesRepo: parsed.GITHUB_ISSUES_REPO,
+    featureRequestRateLimitMax: parsed.FEATURE_REQUEST_RATE_LIMIT_MAX,
   };
 }
