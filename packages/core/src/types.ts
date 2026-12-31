@@ -34,6 +34,35 @@ export const DEFAULT_DISPATCH_CONFIG: DispatchConfig = {
   autoSendOnValidate: false,
 };
 
+export interface LoyaltyRewardProductConfig {
+  productId: string;
+  qtyMilli: number;
+}
+
+export interface LoyaltyConfig {
+  enabled: boolean;
+  spendThresholdCents: number;
+  expirationDays: number | null;
+  defaultPhoneCountryCode: string | null;
+  rewardProducts: LoyaltyRewardProductConfig[];
+}
+
+export const DEFAULT_LOYALTY_CONFIG: LoyaltyConfig = {
+  enabled: false,
+  spendThresholdCents: 10000,
+  expirationDays: null,
+  defaultPhoneCountryCode: null,
+  rewardProducts: [],
+};
+
+export type LoyaltyLedgerType =
+  | 'earn'
+  | 'reward_unlocked'
+  | 'redeem'
+  | 'reversal'
+  | 'expiration'
+  | 'manual_adjust';
+
 export type PaymentMethod = string;
 
 export type PaymentMethodIcon = 'banknote' | 'qrcode' | 'card' | 'ticket' | 'wallet';
@@ -59,6 +88,7 @@ export interface StoreSettings {
   language: AppLanguage;
   paymentMethods: PaymentMethodConfig[];
   dispatchConfig: DispatchConfig;
+  loyaltyConfig: LoyaltyConfig;
 }
 
 export const DEFAULT_STORE_SETTINGS: StoreSettings = {
@@ -76,6 +106,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
     { id: 'card', label: 'Cartão', enabled: true, isCashDrawer: false, icon: 'card' },
   ],
   dispatchConfig: { ...DEFAULT_DISPATCH_CONFIG },
+  loyaltyConfig: { ...DEFAULT_LOYALTY_CONFIG, rewardProducts: [] },
 };
 
 export interface Product {
@@ -137,6 +168,7 @@ export interface CashMovement {
 export interface Sale {
   id: string;
   cashSessionId: string;
+  customerId: string | null;
   totalCents: number;
   status: SaleStatus;
   voidReason: string | null;
@@ -147,6 +179,9 @@ export interface Sale {
   reviewStatus: SaleReviewStatus;
   sentAt: string | null;
   sentVia: DispatchChannel | null;
+  loyaltyEarnedCents: number;
+  loyaltyRewardsUnlocked: number;
+  loyaltyRewardsRedeemed: number;
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;
@@ -162,6 +197,7 @@ export interface SaleItem {
   unitPriceCents: number;
   unitCostCents: number;
   lineTotalCents: number;
+  isLoyaltyReward: boolean;
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;
@@ -287,6 +323,7 @@ export interface CloseCashSessionInput {
 export interface CreateSaleItemInput {
   productId: string;
   qtyMilli: number;
+  isLoyaltyReward?: boolean;
 }
 
 export interface CreateSalePaymentInput {
@@ -297,6 +334,7 @@ export interface CreateSalePaymentInput {
 
 export interface CreateSaleInput {
   cashSessionId: string;
+  customerId?: string | null;
   items: CreateSaleItemInput[];
   payments: CreateSalePaymentInput[];
   customerName?: string | null;
@@ -423,4 +461,106 @@ export interface DailySummary {
   };
   lowStockProducts: Product[];
   negativeStockProducts: Product[];
+}
+
+export interface Customer {
+  id: string;
+  phone: string;
+  phoneNormalized: string;
+  name: string | null;
+  email: string | null;
+  birthday: string | null;
+  notes: string | null;
+  whatsappOptIn: boolean;
+  whatsappOptInAt: string | null;
+  loyaltyProgressCents: number;
+  loyaltyRewardsAvailable: number;
+  lastPurchaseAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface LoyaltyLedgerEntry {
+  id: string;
+  customerId: string;
+  type: LoyaltyLedgerType;
+  spendDeltaCents: number;
+  rewardsDelta: number;
+  saleId: string | null;
+  productId: string | null;
+  reason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface CreateCustomerInput {
+  phone: string;
+  name?: string | null;
+  email?: string | null;
+  birthday?: string | null;
+  notes?: string | null;
+  whatsappOptIn?: boolean;
+}
+
+export interface UpdateCustomerInput {
+  phone?: string;
+  name?: string | null;
+  email?: string | null;
+  birthday?: string | null;
+  notes?: string | null;
+  whatsappOptIn?: boolean;
+}
+
+export interface ListCustomersOptions {
+  search?: string;
+  hasAvailableRewards?: boolean;
+  birthdayMonth?: number;
+  whatsappOptInOnly?: boolean;
+}
+
+export interface CustomerSummary extends Customer {
+  totalSpentCents: number;
+  purchaseCount: number;
+  avgTicketCents: number;
+}
+
+export interface CustomerTopProduct {
+  productId: string;
+  productName: string;
+  unit: ProductUnit;
+  totalQtyMilli: number;
+  totalSpentCents: number;
+  purchaseCount: number;
+}
+
+export interface CustomerProfile {
+  customer: Customer;
+  totalSpentCents: number;
+  purchaseCount: number;
+  avgTicketCents: number;
+  topProducts: CustomerTopProduct[];
+  recentSales: SaleWithDetails[];
+  loyaltyLedger: LoyaltyLedgerEntry[];
+}
+
+export interface AdjustCustomerLoyaltyInput {
+  customerId: string;
+  spendDeltaCents?: number;
+  rewardsDelta?: number;
+  reason: string;
+}
+
+export interface ListLoyaltyLedgerOptions {
+  customerId?: string;
+  limit?: number;
+}
+
+export interface RedeemCustomerRewardInput {
+  customerId: string;
+  cashSessionId: string;
+  productId: string;
+  qtyMilli?: number;
+  notes?: string | null;
 }

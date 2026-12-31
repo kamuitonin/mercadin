@@ -152,6 +152,13 @@ const HEX_TABLE: string[] = Array.from({ length: 256 }, (_, i) =>
 );
 
 /**
+ * Normalizes a phone string by stripping all non-digit characters.
+ */
+export function normalizePhone(raw: string): string {
+  return raw.replace(/\D/g, '');
+}
+
+/**
  * Generates a RFC 9562 compliant UUIDv7 string with monotonic sub-millisecond ordering.
  */
 export function generateUuidV7(): string {

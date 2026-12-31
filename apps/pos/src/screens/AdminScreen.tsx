@@ -4,6 +4,7 @@ import {
   type AppLanguage,
   type PaymentMethodConfig,
   type PaymentMethodIcon,
+  type Product,
 } from '@mercadin/core';
 import {
   Check,
@@ -31,6 +32,7 @@ import {
   useStoreSettings,
 } from '../lib/settings';
 import { resizeImageFileToDataUrl } from '../lib/image';
+import { LoyaltyAdminSection } from '../components/LoyaltyAdminSection';
 
 const BUILTIN_IDS = new Set(['cash', 'pix', 'card']);
 
@@ -43,6 +45,7 @@ const ICON_OPTIONS: Array<{ value: PaymentMethodIcon; label: string }> = [
 ];
 
 interface AdminScreenProps {
+  products?: Product[];
   onOpenSimulation?: () => void;
   showSimulationButton?: boolean;
   onOpenAccessControl?: () => void;
@@ -50,6 +53,7 @@ interface AdminScreenProps {
 }
 
 export function AdminScreen({
+  products = [],
   onOpenSimulation,
   showSimulationButton = true,
   onOpenAccessControl,
@@ -793,6 +797,9 @@ export function AdminScreen({
             </label>
           </div>
         </section>
+
+        {/* Loyalty Card Program */}
+        <LoyaltyAdminSection products={products} onNotify={onNotify} />
 
         {/* Opt-in Access Control discovery card (shown when auth is disabled) */}
         {!authEnabled && onOpenAccessControl && (

@@ -28,6 +28,7 @@ import {
   Store,
   Trash2,
   User,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
@@ -48,10 +49,11 @@ import { CashSessionScreen } from './screens/CashSessionScreen';
 import { ProductsStockScreen } from './screens/ProductsStockScreen';
 import { DailySummaryScreen } from './screens/DailySummaryScreen';
 import { AiEntryScreen } from './screens/AiEntryScreen';
+import { CustomersScreen } from './screens/CustomersScreen';
 import { AdminScreen } from './screens/AdminScreen';
 import { AccessControlScreen } from './screens/AccessControlScreen';
 
-type TabId = 'pos' | 'cash' | 'stock' | 'summary' | 'ai' | 'admin' | 'access';
+type TabId = 'pos' | 'cash' | 'stock' | 'summary' | 'ai' | 'customers' | 'admin' | 'access';
 
 interface Toast {
   id: number;
@@ -115,6 +117,9 @@ function AppShell({
     }
     if (can('ai.entry')) {
       items.push({ id: 'ai', label: t('nav.ai'), icon: Sparkles });
+    }
+    if (can('customers.view')) {
+      items.push({ id: 'customers', label: t('nav.customers'), icon: Users });
     }
     if (can('admin.settings')) {
       items.push({ id: 'admin', label: t('nav.admin'), icon: Settings });
@@ -590,8 +595,19 @@ function AppShell({
             />
           )}
 
+          {activeTab === 'customers' && can('customers.view') && (
+            <CustomersScreen
+              service={service}
+              products={products}
+              openSession={openSession}
+              onDataChanged={refreshAll}
+              onNotify={notify}
+            />
+          )}
+
           {activeTab === 'admin' && can('admin.settings') && (
             <AdminScreen
+              products={products}
               onOpenSimulation={showSimulationFeature ? handleOpenSimulationModal : undefined}
               showSimulationButton={showSimulationFeature}
               onOpenAccessControl={canAccessTab && !authEnabled ? () => setActiveTab('access') : undefined}

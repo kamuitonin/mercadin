@@ -4,6 +4,8 @@ import {
   calculateLineTotalCents,
   formatQtyMilli,
   type CashSession,
+  type CreateSaleItemInput,
+  type Customer,
   type DispatchChannel,
   type MercadinService,
   type Product,
@@ -15,6 +17,7 @@ import {
   AlertTriangle,
   Barcode,
   Bookmark,
+  Camera,
   History,
   Minus,
   Plus,
@@ -25,7 +28,16 @@ import {
   X,
 } from 'lucide-react';
 import { WeightKeypadModal } from '../components/WeightKeypadModal';
-import { MixedPaymentModal, type ConfirmedPaymentLine } from '../components/MixedPaymentModal';
+import {
+  CameraScannerModal,
+  type CameraScanFeedback,
+} from '../components/CameraScannerModal';
+import {
+  MixedPaymentModal,
+  type ConfirmedPaymentLine,
+  type LoyaltyCheckoutPayload,
+} from '../components/MixedPaymentModal';
+import { PostSaleLoyaltyModal } from '../components/PostSaleLoyaltyModal';
 import { RecentSalesDrawer } from '../components/RecentSalesDrawer';
 import {
   SavedPurchaseModal,
@@ -38,6 +50,11 @@ import {
   sendViaWebhook,
 } from '../lib/dispatch';
 import { useStoreSettings } from '../lib/settings';
+import {
+  extractPrintableChar,
+  isEnterKeyEvent,
+  isTouchDevice,
+} from '../lib/scanner';
 
 interface CartItem {
   product: Product;
@@ -82,17 +99,35 @@ export function PosScreen({
     useState<SavedPurchaseWithItems | null>(null);
   const [showSavedModal, setShowSavedModal] = useState(false);
   const [showRecentSales, setShowRecentSales] = useState(false);
+  const [showCameraScanner, setShowCameraScanner] = useState(false);
+  const [cameraFeedback, setCameraFeedback] = useState<CameraScanFeedback | null>(null);
+  const [postSaleLoyalty, setPostSaleLoyalty] = useState<{
+    customer: Customer;
+    sale: SaleWithDetails;
+  } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef(search);
   searchRef.current = search;
+  const scanBufferRef = useRef<{ text: string; lastTime: number }>({
+    text: '',
+    lastTime: 0,
+  });
+
+  const focusSearchIfDesktop = useCallback(() => {
+    if (!isTouchDevice()) {
+      searchInputRef.current?.focus();
+    }
+  }, []);
 
   const anyOverlayOpen =
     Boolean(weightTarget) ||
     showPayment ||
     Boolean(finalizeDraftTarget) ||
     showSavedModal ||
-    showRecentSales;
+    showRecentSales ||
+    showCameraScanner ||
+    Boolean(postSaleLoyalty);
 
   const favorites = useMemo(() => products.filter((p) => p.isFavorite), [products]);
 
@@ -163,23 +198,27 @@ export function PosScreen({
       const byEan = await service.getProductByEan(raw);
       if (byEan) {
         addProductToCart(byEan);
+        searchRef.current = '';
+        scanBufferRef.current = { text: '', lastTime: 0 };
         setSearch('');
         onNotify(t('pos.addedToast', { name: byEan.name }), 'success');
-        searchInputRef.current?.focus();
+        focusSearchIfDesktop();
         return;
       }
 
       const currentFiltered = filteredProductsRef.current;
       if (currentFiltered.length === 1) {
         addProductToCart(currentFiltered[0]);
+        searchRef.current = '';
+        scanBufferRef.current = { text: '', lastTime: 0 };
         setSearch('');
-        searchInputRef.current?.focus();
+        focusSearchIfDesktop();
         return;
       }
 
       onNotify(t('pos.eanNotFound', { ean: raw }), 'warning');
     },
-    [addProductToCart, onNotify, service, t],
+    [addProductToCart, focusSearchIfDesktop, onNotify, service, t],
   );
 
   // Global barcode scanner listener
@@ -195,33 +234,51 @@ export function PosScreen({
           tag === 'INPUT' ||
           tag === 'TEXTAREA' ||
           tag === 'SELECT' ||
-          tag === 'BUTTON' ||
-          tag === 'A' ||
           active.isContentEditable
         ) {
           return;
         }
       }
 
-      if (e.key === 'Enter') {
-        const currentQuery = searchRef.current.trim();
+      const isActionElement = Boolean(
+        active && (active.tagName === 'BUTTON' || active.tagName === 'A'),
+      );
+
+      if (isEnterKeyEvent(e)) {
+        if (isActionElement && scanBufferRef.current.text.length === 0) {
+          return;
+        }
+        const currentQuery = (scanBufferRef.current.text || searchRef.current).trim();
         if (currentQuery.length > 0) {
           e.preventDefault();
+          scanBufferRef.current = { text: '', lastTime: 0 };
           void lookupAndAddBySearch(currentQuery);
         }
         return;
       }
 
-      if (e.key.length === 1) {
+      if (e.key === 'Backspace' && searchRef.current.length > 0) {
         e.preventDefault();
-        const input = searchInputRef.current;
-        const next = (input ? input.value : searchRef.current) + e.key;
-        searchRef.current = next;
-        if (input) {
-          input.focus();
-          input.value = next;
-          input.setSelectionRange(next.length, next.length);
+        searchRef.current = searchRef.current.slice(0, -1);
+        scanBufferRef.current.text = scanBufferRef.current.text.slice(0, -1);
+        setSearch(searchRef.current);
+        return;
+      }
+
+      const ch = extractPrintableChar(e);
+      if (ch) {
+        if (isActionElement && ch === ' ' && scanBufferRef.current.text.length === 0) {
+          return;
         }
+        e.preventDefault();
+        const now = Date.now();
+        if (now - scanBufferRef.current.lastTime > 1500 && searchRef.current === '') {
+          scanBufferRef.current.text = '';
+        }
+        scanBufferRef.current.text += ch;
+        scanBufferRef.current.lastTime = now;
+        const next = searchRef.current + ch;
+        searchRef.current = next;
         setSearch(next);
       }
     };
@@ -231,10 +288,43 @@ export function PosScreen({
   }, [anyOverlayOpen, lookupAndAddBySearch]);
 
   const handleSearchKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== 'Enter') return;
+    if (!isEnterKeyEvent(e.nativeEvent)) return;
     e.preventDefault();
     await lookupAndAddBySearch(e.currentTarget.value);
   };
+
+  const handleSearchSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    await lookupAndAddBySearch(searchInputRef.current?.value ?? searchRef.current);
+  };
+
+  const handleCameraScan = useCallback(
+    async (rawCode: string): Promise<boolean> => {
+      const code = rawCode.trim();
+      if (!code) return true;
+
+      const byEan = await service.getProductByEan(code);
+      if (byEan) {
+        addProductToCart(byEan);
+        if (byEan.unit === 'kg') {
+          setShowCameraScanner(false);
+          setCameraFeedback(null);
+          return false;
+        }
+        const message = t('pos.addedToast', { name: byEan.name });
+        setCameraFeedback({ message, tone: 'success' });
+        onNotify(message, 'success');
+        return true;
+      }
+
+      setCameraFeedback({
+        message: t('pos.eanNotFound', { ean: code }),
+        tone: 'warning',
+      });
+      return true;
+    },
+    [addProductToCart, onNotify, service, t],
+  );
 
   const adjustCartQty = (productId: string, deltaMilli: number) => {
     setCart((prev) =>
@@ -276,7 +366,7 @@ export function PosScreen({
     setEditingDraft(null);
     setShowSavedModal(false);
     await onDataChanged();
-    searchInputRef.current?.focus();
+    focusSearchIfDesktop();
   };
 
   const handleEditDraftInPos = (draft: SavedPurchaseWithItems) => {
@@ -316,10 +406,54 @@ export function PosScreen({
   const handleCancelEditDraft = () => {
     setEditingDraft(null);
     setCart([]);
-    searchInputRef.current?.focus();
+    focusSearchIfDesktop();
   };
 
-  const handleConfirmSale = async (payments: ConfirmedPaymentLine[]) => {
+  const buildSaleItemsWithLoyalty = (
+    cartItems: CartItem[],
+    rewardItems: LoyaltyCheckoutPayload['rewardItems'],
+  ): CreateSaleItemInput[] => {
+    const zeroToDeductByProduct = new Map<string, number>();
+    for (const reward of rewardItems) {
+      if (reward.mode === 'zero_cart') {
+        zeroToDeductByProduct.set(
+          reward.productId,
+          (zeroToDeductByProduct.get(reward.productId) ?? 0) + reward.qtyMilli,
+        );
+      }
+    }
+
+    const items: CreateSaleItemInput[] = [];
+    for (const item of cartItems) {
+      const deductLeft = zeroToDeductByProduct.get(item.product.id) ?? 0;
+      if (deductLeft > 0) {
+        const deducted = Math.min(item.qtyMilli, deductLeft);
+        zeroToDeductByProduct.set(item.product.id, deductLeft - deducted);
+        const paidQty = item.qtyMilli - deducted;
+        if (paidQty > 0) {
+          items.push({ productId: item.product.id, qtyMilli: paidQty });
+        }
+      } else {
+        items.push({ productId: item.product.id, qtyMilli: item.qtyMilli });
+      }
+    }
+
+    // Push one isLoyaltyReward line per reward so core counts rewardsRedeemed accurately
+    for (const reward of rewardItems) {
+      items.push({
+        productId: reward.productId,
+        qtyMilli: reward.qtyMilli,
+        isLoyaltyReward: true,
+      });
+    }
+
+    return items;
+  };
+
+  const handleConfirmSale = async (
+    payments: ConfirmedPaymentLine[],
+    loyalty?: LoyaltyCheckoutPayload,
+  ) => {
     if (!openSession) {
       throw new Error(t('pay.openCashFirst'));
     }
@@ -330,8 +464,12 @@ export function PosScreen({
       receivedCents: p.receivedCents,
     }));
 
+    const hasLoyalty = Boolean(
+      loyalty?.customerId || (loyalty?.rewardItems?.length ?? 0) > 0,
+    );
+
     let result;
-    if (editingDraft) {
+    if (editingDraft && !hasLoyalty) {
       await service.updateSavedPurchase(editingDraft.id, {
         items: cart.map((item) => ({
           productId: item.product.id,
@@ -343,21 +481,39 @@ export function PosScreen({
         payments: mappedPayments,
       });
     } else {
+      const draftToDiscardId = editingDraft?.id ?? null;
+      const saleItems = buildSaleItemsWithLoyalty(cart, loyalty?.rewardItems ?? []);
       result = await service.createSale({
         cashSessionId: openSession.id,
-        items: cart.map((item) => ({
-          productId: item.product.id,
-          qtyMilli: item.qtyMilli,
-        })),
+        customerId: loyalty?.customerId ?? null,
+        items: saleItems,
         payments: mappedPayments,
+        customerName: editingDraft?.customerName ?? undefined,
+        customerEmail: editingDraft?.customerEmail ?? undefined,
+        customerPhone: editingDraft?.customerPhone ?? undefined,
+        notes: editingDraft?.notes ?? undefined,
       });
+      if (draftToDiscardId) {
+        await service.discardSavedPurchase(draftToDiscardId);
+      }
     }
 
     setCart([]);
     setEditingDraft(null);
     setShowPayment(false);
     await onDataChanged();
-    searchInputRef.current?.focus();
+
+    let openedPostSale = false;
+    if (loyalty?.customerId) {
+      const refreshedCustomer = await service.getCustomerById(loyalty.customerId);
+      if (refreshedCustomer) {
+        setPostSaleLoyalty({ customer: refreshedCustomer, sale: result.sale });
+        openedPostSale = true;
+      }
+    }
+    if (!openedPostSale) {
+      focusSearchIfDesktop();
+    }
 
     if (result.negativeStockWarnings.length > 0) {
       const names = result.negativeStockWarnings.map((w) => w.productName).join(', ');
@@ -389,7 +545,7 @@ export function PosScreen({
     }
     setFinalizeDraftTarget(null);
     await onDataChanged();
-    searchInputRef.current?.focus();
+    focusSearchIfDesktop();
 
     if (result.negativeStockWarnings.length > 0) {
       const names = result.negativeStockWarnings.map((w) => w.productName).join(', ');
@@ -505,25 +661,55 @@ export function PosScreen({
       <section className="flex flex-1 flex-col min-w-0 bg-[#F6F5F1] p-4 lg:p-5 gap-4 overflow-hidden">
         {/* Search & Barcode bar */}
         <div className="flex gap-2 shrink-0">
-          <div className="relative flex-1">
+          <form onSubmit={handleSearchSubmit} className="relative flex-1">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-400" />
             <input
               ref={searchInputRef}
               type="text"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                const raw = e.target.value;
+                if (raw.includes('\r') || raw.includes('\n')) {
+                  const cleaned = raw.replace(/[\r\n]+/g, '');
+                  searchRef.current = cleaned;
+                  setSearch(cleaned);
+                  void lookupAndAddBySearch(cleaned);
+                  return;
+                }
+                searchRef.current = raw;
+                setSearch(raw);
+              }}
               onKeyDown={handleSearchKeyDown}
+              enterKeyHint="search"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               placeholder={t('pos.searchPlaceholder')}
               className="w-full rounded-lg border border-[#E5E3DC] bg-white py-2.5 pl-10 pr-28 text-sm text-[#181816] placeholder:text-stone-400 focus:border-brand-600 focus:outline-none focus:ring-1 focus:ring-brand-600"
               data-testid="pos-search-input"
             />
+            <button type="submit" tabIndex={-1} aria-hidden="true" className="sr-only" />
             <div className="pointer-events-none absolute right-3 top-1/2 flex -translate-y-1/2 items-center gap-1.5 text-stone-400">
               <span className="hidden sm:inline text-[10px] font-medium uppercase tracking-[0.06em] text-emerald-700/80">
                 {t('pos.scannerReady')}
               </span>
               <Barcode className="h-4 w-4" />
             </div>
-          </div>
+          </form>
+          <button
+            type="button"
+            onClick={() => {
+              setCameraFeedback(null);
+              setShowCameraScanner(true);
+            }}
+            aria-label={t('scanner.openCamera')}
+            title={t('scanner.openCamera')}
+            className="inline-flex items-center justify-center rounded-lg border border-[#E5E3DC] bg-white px-3 py-2.5 text-stone-700 hover:border-brand-600 hover:text-brand-700 shrink-0 transition"
+            data-testid="pos-camera-scan-btn"
+          >
+            <Camera className="h-4 w-4" />
+          </button>
           <button
             type="button"
             onClick={() => setShowRecentSales(true)}
@@ -907,8 +1093,23 @@ export function PosScreen({
       {showPayment && (
         <MixedPaymentModal
           totalCents={cartTotalCents}
+          service={service}
+          products={products}
+          cartItems={cart}
           onConfirm={handleConfirmSale}
+          onConfirmWithLoyalty={handleConfirmSale}
           onClose={() => setShowPayment(false)}
+        />
+      )}
+
+      {postSaleLoyalty && (
+        <PostSaleLoyaltyModal
+          customer={postSaleLoyalty.customer}
+          sale={postSaleLoyalty.sale}
+          onClose={() => {
+            setPostSaleLoyalty(null);
+            focusSearchIfDesktop();
+          }}
         />
       )}
 
@@ -917,6 +1118,18 @@ export function PosScreen({
           totalCents={finalizeDraftTarget.totalCents}
           onConfirm={handleConfirmFinalizeDraft}
           onClose={() => setFinalizeDraftTarget(null)}
+        />
+      )}
+
+      {showCameraScanner && (
+        <CameraScannerModal
+          continuous
+          lastFeedback={cameraFeedback}
+          onScan={handleCameraScan}
+          onClose={() => {
+            setShowCameraScanner(false);
+            setCameraFeedback(null);
+          }}
         />
       )}
 

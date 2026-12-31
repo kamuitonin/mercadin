@@ -1,8 +1,19 @@
-import { useState, useEffect } from 'react';
-import { generateUuidV7, type PaymentMethod } from '@mercadin/core';
-import { CheckCircle2, Plus, Trash2, X } from 'lucide-react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  calculateLineTotalCents,
+  generateUuidV7,
+  type Customer,
+  type MercadinService,
+  type PaymentMethod,
+  type Product,
+} from '@mercadin/core';
+import { CheckCircle2, Gift, Plus, Trash2, X } from 'lucide-react';
 import { centsToInputValue, parseBRLToCents } from '../lib/money';
 import { getPaymentIconComponent, useStoreSettings } from '../lib/settings';
+import {
+  LoyaltyCheckoutPanel,
+  type LoyaltyRewardSelection,
+} from './LoyaltyCheckoutPanel';
 
 export interface PaymentLineDraft {
   id: string;
@@ -17,17 +28,67 @@ export interface ConfirmedPaymentLine {
   receivedCents: number;
 }
 
+export interface LoyaltyCheckoutPayload {
+  customerId: string | null;
+  rewardItems: Array<{
+    productId: string;
+    qtyMilli: number;
+    mode: 'add_free' | 'zero_cart';
+  }>;
+}
+
 interface MixedPaymentModalProps {
   totalCents: number;
   onConfirm: (payments: ConfirmedPaymentLine[]) => Promise<void>;
   onClose: () => void;
+  service?: MercadinService;
+  products?: Product[];
+  cartItems?: Array<{ product: Product; qtyMilli: number }>;
+  onConfirmWithLoyalty?: (
+    payments: ConfirmedPaymentLine[],
+    loyalty: LoyaltyCheckoutPayload,
+  ) => Promise<void>;
 }
 
-export function MixedPaymentModal({ totalCents, onConfirm, onClose }: MixedPaymentModalProps) {
-  const { formatMoney, currencySymbol, enabledPaymentMethods, getPaymentMethodMeta, t } =
-    useStoreSettings();
+export function MixedPaymentModal({
+  totalCents,
+  onConfirm,
+  onClose,
+  service,
+  products,
+  cartItems,
+  onConfirmWithLoyalty,
+}: MixedPaymentModalProps) {
+  const {
+    settings,
+    formatMoney,
+    currencySymbol,
+    enabledPaymentMethods,
+    getPaymentMethodMeta,
+    t,
+  } = useStoreSettings();
 
   const defaultMethod = enabledPaymentMethods[0]?.id ?? 'cash';
+
+  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [rewardSelections, setRewardSelections] = useState<LoyaltyRewardSelection[]>([]);
+
+  const zeroCartDiscountCents = useMemo(
+    () =>
+      rewardSelections
+        .filter((sel) => sel.mode === 'zero_cart')
+        .reduce(
+          (sum, sel) => sum + calculateLineTotalCents(sel.qtyMilli, sel.product.priceCents),
+          0,
+        ),
+    [rewardSelections],
+  );
+  const effectiveTotalCents = Math.max(0, totalCents - zeroCartDiscountCents);
+  const isStandaloneZeroRedemption =
+    effectiveTotalCents === 0 && rewardSelections.length > 0;
+  const showLoyaltyPanel = Boolean(
+    settings.loyaltyConfig.enabled && service && products,
+  );
 
   const [lines, setLines] = useState<PaymentLineDraft[]>([
     {
@@ -37,8 +98,20 @@ export function MixedPaymentModal({ totalCents, onConfirm, onClose }: MixedPayme
       receivedInput: centsToInputValue(totalCents),
     },
   ]);
+  const prevEffectiveTotalRef = useRef(effectiveTotalCents);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Sync single payment line automatically when effectiveTotalCents changes (unless user split into multiple lines)
+  useEffect(() => {
+    if (prevEffectiveTotalRef.current === effectiveTotalCents) return;
+    prevEffectiveTotalRef.current = effectiveTotalCents;
+    setLines((prev) => {
+      if (prev.length !== 1) return prev;
+      const formatted = centsToInputValue(effectiveTotalCents);
+      return [{ ...prev[0], amountInput: formatted, receivedInput: formatted }];
+    });
+  }, [effectiveTotalCents]);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -61,17 +134,18 @@ export function MixedPaymentModal({ totalCents, onConfirm, onClose }: MixedPayme
   });
 
   const allocatedCents = parsedLines.reduce((sum, l) => sum + l.amountCents, 0);
-  const remainingCents = totalCents - allocatedCents;
+  const remainingCents = effectiveTotalCents - allocatedCents;
   const totalChangeCents = parsedLines.reduce((sum, l) => sum + l.changeCents, 0);
 
   const hasInvalidCash = parsedLines.some(
     (l) => l.isCash && l.receivedCents < l.amountCents,
   );
-  const canConfirm =
-    remainingCents === 0 &&
-    parsedLines.every((l) => l.amountCents > 0) &&
-    !hasInvalidCash &&
-    !submitting;
+  const canConfirm = isStandaloneZeroRedemption
+    ? !submitting
+    : remainingCents === 0 &&
+      parsedLines.every((l) => l.amountCents > 0) &&
+      !hasInvalidCash &&
+      !submitting;
 
   const updateLine = (id: string, patch: Partial<PaymentLineDraft>) => {
     setError(null);
@@ -127,13 +201,26 @@ export function MixedPaymentModal({ totalCents, onConfirm, onClose }: MixedPayme
     setSubmitting(true);
     setError(null);
     try {
-      await onConfirm(
-        parsedLines.map((l) => ({
-          method: l.method,
-          amountCents: l.amountCents,
-          receivedCents: l.isCash ? l.receivedCents : l.amountCents,
-        })),
-      );
+      const mappedPayments: ConfirmedPaymentLine[] = isStandaloneZeroRedemption
+        ? []
+        : parsedLines.map((l) => ({
+            method: l.method,
+            amountCents: l.amountCents,
+            receivedCents: l.isCash ? l.receivedCents : l.amountCents,
+          }));
+
+      if (onConfirmWithLoyalty) {
+        await onConfirmWithLoyalty(mappedPayments, {
+          customerId: selectedCustomer?.id ?? null,
+          rewardItems: rewardSelections.map((sel) => ({
+            productId: sel.product.id,
+            qtyMilli: sel.qtyMilli,
+            mode: sel.mode,
+          })),
+        });
+      } else {
+        await onConfirm(mappedPayments);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error');
       setSubmitting(false);
@@ -156,8 +243,13 @@ export function MixedPaymentModal({ totalCents, onConfirm, onClose }: MixedPayme
             <p className="text-sm text-stone-500">
               {t('pay.saleTotal')}{' '}
               <span className="font-bold text-[#181816] font-mono tabular-nums">
-                {formatMoney(totalCents)}
+                {formatMoney(effectiveTotalCents)}
               </span>
+              {zeroCartDiscountCents > 0 && (
+                <span className="ml-2 font-mono text-xs text-stone-400 line-through tabular-nums">
+                  {formatMoney(totalCents)}
+                </span>
+              )}
             </p>
           </div>
           <button
@@ -173,8 +265,33 @@ export function MixedPaymentModal({ totalCents, onConfirm, onClose }: MixedPayme
 
         {/* Content */}
         <div className="flex-1 space-y-4 overflow-y-auto p-5 bg-[#F6F5F1]/50">
-          {/* Quick add buttons */}
-          <div className="flex flex-wrap items-center gap-2">
+          {showLoyaltyPanel && service && products && (
+            <LoyaltyCheckoutPanel
+              service={service}
+              products={products}
+              cartItems={cartItems ?? []}
+              paidTotalCents={effectiveTotalCents}
+              selectedCustomer={selectedCustomer}
+              onSelectCustomer={setSelectedCustomer}
+              rewardSelections={rewardSelections}
+              onChangeRewardSelections={setRewardSelections}
+            />
+          )}
+
+          {isStandaloneZeroRedemption ? (
+            <div
+              className="flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3.5 text-sm text-emerald-900"
+              data-testid="loyalty-standalone-zero-notice"
+            >
+              <Gift className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
+              <p className="font-medium leading-snug">
+                {t('loyalty.checkout.standaloneZeroNotice')}
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Quick add buttons */}
+              <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-semibold uppercase tracking-wide text-stone-500">
               {t('pay.addMethod')}
             </span>
@@ -337,6 +454,8 @@ export function MixedPaymentModal({ totalCents, onConfirm, onClose }: MixedPayme
               </div>
             )}
           </div>
+            </>
+          )}
 
           {error && (
             <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">

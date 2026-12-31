@@ -15,6 +15,9 @@ export type Permission =
   | 'ai.entry'
   | 'summary.view_sales'
   | 'summary.view_profit'
+  | 'customers.view'
+  | 'customers.manage'
+  | 'loyalty.adjust'
   | 'admin.settings'
   | 'admin.users'
   | 'admin.permissions'
@@ -28,6 +31,7 @@ export type PermissionCategory =
   | 'stock'
   | 'ai'
   | 'summary'
+  | 'customers'
   | 'admin'
   | 'audit';
 
@@ -65,6 +69,9 @@ export const ALL_PERMISSIONS: readonly PermissionMeta[] = [
   { key: 'ai.entry', category: 'ai' },
   { key: 'summary.view_sales', category: 'summary' },
   { key: 'summary.view_profit', category: 'summary' },
+  { key: 'customers.view', category: 'customers' },
+  { key: 'customers.manage', category: 'customers' },
+  { key: 'loyalty.adjust', category: 'customers' },
   { key: 'admin.settings', category: 'admin', ownerLocked: true },
   { key: 'admin.users', category: 'admin', ownerLocked: true },
   { key: 'admin.permissions', category: 'admin', ownerLocked: true },
@@ -91,9 +98,12 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'ai.entry',
     'summary.view_sales',
     'summary.view_profit',
+    'customers.view',
+    'customers.manage',
+    'loyalty.adjust',
     'audit.view',
   ],
-  staff: ['pos.sell', 'cash.open_close', 'products.view'],
+  staff: ['pos.sell', 'cash.open_close', 'products.view', 'customers.view', 'customers.manage'],
 };
 
 export type RolePermissionsMap = Record<UserRole, Permission[]>;

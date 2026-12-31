@@ -13,6 +13,7 @@ import {
 import {
   ArrowDownToLine,
   BookOpen,
+  Camera,
   Download,
   Edit3,
   ImagePlus,
@@ -26,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { CsvImportModal } from '../components/CsvImportModal';
+import { CameraScannerModal } from '../components/CameraScannerModal';
 import { useAuth } from '../lib/auth';
 import {
   centsToInputValue,
@@ -83,6 +85,7 @@ export function ProductsStockScreen({
   const [pCost, setPCost] = useState('');
   const [pSku, setPSku] = useState('');
   const [pEan, setPEan] = useState('');
+  const [showEanCamera, setShowEanCamera] = useState(false);
   const [pMinStock, setPMinStock] = useState('0');
   const [pFav, setPFav] = useState(true);
   const [pImageUrl, setPImageUrl] = useState<string | null>(null);
@@ -678,7 +681,10 @@ export function ProductsStockScreen({
               </h3>
               <button
                 type="button"
-                onClick={() => setProductModal({ open: false, editing: null })}
+                onClick={() => {
+                  setShowEanCamera(false);
+                  setProductModal({ open: false, editing: null });
+                }}
                 className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-100"
               >
                 <X className="h-5 w-5" />
@@ -799,13 +805,25 @@ export function ProductsStockScreen({
                   <label className="block text-xs font-bold text-stone-600 mb-1">
                     {t('stock.eanLabel')}
                   </label>
-                  <input
-                    type="text"
-                    value={pEan}
-                    onChange={(e) => setPEan(e.target.value)}
-                    className="w-full rounded-lg border border-stone-300 px-3 py-2.5 text-sm font-mono focus:border-brand-500 focus:outline-none"
-                    data-testid="product-form-ean"
-                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={pEan}
+                      onChange={(e) => setPEan(e.target.value)}
+                      className="w-full min-w-0 flex-1 rounded-lg border border-stone-300 px-3 py-2.5 text-sm font-mono focus:border-brand-500 focus:outline-none"
+                      data-testid="product-form-ean"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowEanCamera(true)}
+                      aria-label={t('scanner.openCamera')}
+                      title={t('scanner.openCamera')}
+                      className="inline-flex items-center justify-center rounded-lg border border-stone-300 bg-white px-3 py-2.5 text-stone-700 hover:border-brand-500 hover:text-brand-700 shrink-0 transition"
+                      data-testid="product-form-ean-camera-btn"
+                    >
+                      <Camera className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-stone-600 mb-1">
@@ -833,7 +851,10 @@ export function ProductsStockScreen({
             <div className="flex justify-end gap-2 border-t border-[#E5E3DC] bg-white px-5 py-3.5">
               <button
                 type="button"
-                onClick={() => setProductModal({ open: false, editing: null })}
+                onClick={() => {
+                  setShowEanCamera(false);
+                  setProductModal({ open: false, editing: null });
+                }}
                 className="rounded-lg border border-stone-300 bg-white px-4 py-2 text-sm font-semibold text-stone-700"
               >
                 {t('common.cancel')}
@@ -1128,6 +1149,17 @@ export function ProductsStockScreen({
             </div>
           </form>
         </div>
+      )}
+      {/* Camera Barcode Scanner for EAN field */}
+      {showEanCamera && (
+        <CameraScannerModal
+          continuous={false}
+          onScan={(code) => {
+            setPEan(code.trim());
+            setShowEanCamera(false);
+          }}
+          onClose={() => setShowEanCamera(false)}
+        />
       )}
       {/* CSV / Shopify Import Modal */}
       {showCsvImport && (

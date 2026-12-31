@@ -232,6 +232,58 @@ ALTER TABLE sales ADD COLUMN sent_at TEXT;
 ALTER TABLE sales ADD COLUMN sent_via TEXT;
 `,
   },
+  {
+    version: 5,
+    name: 'loyalty_customers_and_rewards',
+    sql: `
+CREATE TABLE IF NOT EXISTS customers (
+  id TEXT PRIMARY KEY,
+  phone TEXT NOT NULL,
+  phone_normalized TEXT NOT NULL,
+  name TEXT,
+  email TEXT,
+  birthday TEXT,
+  notes TEXT,
+  whatsapp_opt_in INTEGER NOT NULL DEFAULT 0 CHECK (whatsapp_opt_in IN (0, 1)),
+  whatsapp_opt_in_at TEXT,
+  loyalty_progress_cents INTEGER NOT NULL DEFAULT 0 CHECK (loyalty_progress_cents >= 0),
+  loyalty_rewards_available INTEGER NOT NULL DEFAULT 0 CHECK (loyalty_rewards_available >= 0),
+  last_purchase_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_phone_normalized ON customers (phone_normalized) WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS loyalty_ledger (
+  id TEXT PRIMARY KEY,
+  customer_id TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('earn', 'reward_unlocked', 'redeem', 'reversal', 'expiration', 'manual_adjust')),
+  spend_delta_cents INTEGER NOT NULL DEFAULT 0,
+  rewards_delta INTEGER NOT NULL DEFAULT 0,
+  sale_id TEXT,
+  product_id TEXT,
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT,
+  FOREIGN KEY (customer_id) REFERENCES customers (id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_loyalty_ledger_customer ON loyalty_ledger (customer_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_loyalty_ledger_sale ON loyalty_ledger (sale_id);
+
+ALTER TABLE sales ADD COLUMN customer_id TEXT;
+ALTER TABLE sales ADD COLUMN loyalty_earned_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sales ADD COLUMN loyalty_rewards_unlocked INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sales ADD COLUMN loyalty_rewards_redeemed INTEGER NOT NULL DEFAULT 0;
+
+CREATE INDEX IF NOT EXISTS idx_sales_customer ON sales (customer_id, created_at) WHERE customer_id IS NOT NULL AND deleted_at IS NULL;
+
+ALTER TABLE sale_items ADD COLUMN is_loyalty_reward INTEGER NOT NULL DEFAULT 0 CHECK (is_loyalty_reward IN (0, 1));
+`,
+  },
 ];
 
 export async function runMigrations(db: DbAdapter): Promise<void> {

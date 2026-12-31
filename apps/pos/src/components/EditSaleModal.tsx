@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   calculateLineTotalCents,
   formatQtyMilli,
@@ -10,6 +10,7 @@ import {
 } from '@mercadin/core';
 import {
   AlertTriangle,
+  Camera,
   CheckCircle2,
   Info,
   Minus,
@@ -25,6 +26,8 @@ import {
   parseQtyToMilli,
 } from '../lib/money';
 import { useStoreSettings } from '../lib/settings';
+import { isEnterKeyEvent } from '../lib/scanner';
+import { CameraScannerModal } from './CameraScannerModal';
 
 interface EditableSaleItem {
   key: string;
@@ -57,6 +60,7 @@ function normalizeOptional(value: string): string | null {
 
 export function EditSaleModal({ sale, products, onSave, onClose }: EditSaleModalProps) {
   const { formatMoney, settings, getPaymentMethodMeta, t } = useStoreSettings();
+  const productSearchInputRef = useRef<HTMLInputElement>(null);
 
   const productById = useMemo(() => {
     const map = new Map<string, Product>();
@@ -104,16 +108,17 @@ export function EditSaleModal({ sale, products, onSave, onClose }: EditSaleModal
   const [paymentsManuallyEdited, setPaymentsManuallyEdited] = useState(false);
 
   const [productSearch, setProductSearch] = useState('');
+  const [showCameraScanner, setShowCameraScanner] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) onClose();
+      if (e.key === 'Escape' && !saving && !showCameraScanner) onClose();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [onClose, saving]);
+  }, [onClose, saving, showCameraScanner]);
 
   const paymentMethodOptions = useMemo(() => {
     const base = [...settings.paymentMethods];
@@ -332,8 +337,35 @@ export function EditSaleModal({ sale, products, onSave, onClose }: EditSaleModal
     }
   };
 
+  const submitProductSearch = (rawInput?: string): boolean => {
+    const query = (rawInput ?? productSearch).trim().toLowerCase();
+    if (!query) return false;
+    const exact = products.find(
+      (p) => p.ean && p.ean.toLowerCase() === query,
+    );
+    if (exact) {
+      handleAddProduct(exact);
+      return true;
+    }
+    const matches = products.filter(
+      (p) =>
+        p.name.toLowerCase().includes(query) ||
+        (p.sku && p.sku.toLowerCase().includes(query)) ||
+        (p.ean && p.ean.toLowerCase().includes(query)),
+    );
+    if (matches.length === 1) {
+      handleAddProduct(matches[0]);
+      return true;
+    }
+    return false;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (document.activeElement === productSearchInputRef.current) {
+      submitProductSearch(productSearchInputRef.current?.value);
+      return;
+    }
     if (items.length === 0) {
       setError(t('editSale.emptyItemsError'));
       return;
@@ -462,29 +494,50 @@ export function EditSaleModal({ sale, products, onSave, onClose }: EditSaleModal
 
             {/* Search / Add Product */}
             <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-400" />
-              <input
-                type="text"
-                value={productSearch}
-                onChange={(e) => setProductSearch(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    const exact = products.find(
-                      (p) =>
-                        p.ean && p.ean.toLowerCase() === productSearch.trim().toLowerCase(),
-                    );
-                    if (exact) {
-                      handleAddProduct(exact);
-                    } else if (matchingProducts.length === 1) {
-                      handleAddProduct(matchingProducts[0]);
-                    }
-                  }
-                }}
-                placeholder={t('editSale.addProductPlaceholder')}
-                className="w-full rounded-lg border border-[#E5E3DC] bg-white py-2 pl-9 pr-3 text-sm text-[#181816] placeholder:text-stone-400 focus:border-brand-600 focus:outline-none focus:ring-1 focus:ring-brand-600"
-                data-testid="edit-sale-product-search"
-              />
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-400" />
+                  <input
+                    ref={productSearchInputRef}
+                    type="text"
+                    value={productSearch}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (raw.includes('\r') || raw.includes('\n')) {
+                        const cleaned = raw.replace(/[\r\n]+/g, '');
+                        setProductSearch(cleaned);
+                        submitProductSearch(cleaned);
+                        return;
+                      }
+                      setProductSearch(raw);
+                    }}
+                    onKeyDown={(e) => {
+                      if (isEnterKeyEvent(e.nativeEvent)) {
+                        e.preventDefault();
+                        submitProductSearch(e.currentTarget.value);
+                      }
+                    }}
+                    enterKeyHint="search"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    placeholder={t('editSale.addProductPlaceholder')}
+                    className="w-full rounded-lg border border-[#E5E3DC] bg-white py-2 pl-9 pr-3 text-sm text-[#181816] placeholder:text-stone-400 focus:border-brand-600 focus:outline-none focus:ring-1 focus:ring-brand-600"
+                    data-testid="edit-sale-product-search"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCameraScanner(true)}
+                  aria-label={t('scanner.openCamera')}
+                  title={t('scanner.openCamera')}
+                  className="inline-flex items-center justify-center rounded-lg border border-[#E5E3DC] bg-white px-3 py-2 text-stone-700 hover:border-brand-600 hover:text-brand-700 shrink-0 transition"
+                  data-testid="edit-sale-camera-scan-btn"
+                >
+                  <Camera className="h-4 w-4" />
+                </button>
+              </div>
               {matchingProducts.length > 0 && (
                 <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-52 overflow-y-auto rounded-lg border border-[#E5E3DC] bg-white shadow-lg">
                   {matchingProducts.map((product) => (
@@ -805,6 +858,19 @@ export function EditSaleModal({ sale, products, onSave, onClose }: EditSaleModal
           </button>
         </div>
       </form>
+      {showCameraScanner && (
+        <CameraScannerModal
+          continuous={false}
+          onScan={(code) => {
+            const matched = submitProductSearch(code);
+            if (!matched) {
+              setProductSearch(code.trim());
+            }
+            setShowCameraScanner(false);
+          }}
+          onClose={() => setShowCameraScanner(false)}
+        />
+      )}
     </div>
   );
 }

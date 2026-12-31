@@ -215,17 +215,18 @@ export const AUTH_MESSAGES: Record<'pt' | 'en', Record<string, string>> = {
     'permissions.savedToast': 'Permissões atualizadas com sucesso.',
     'permissions.unsavedChanges': 'Alterações não salvas',
 
-    // Permission categories (all 8)
+    // Permission categories (all 9)
     'cat.pos': 'PDV / Vendas',
     'cat.cash': 'Caixa',
     'cat.products': 'Produtos',
     'cat.stock': 'Estoque',
     'cat.ai': 'Entrada com IA',
     'cat.summary': 'Resumo Diário',
+    'cat.customers': 'Clientes e Fidelidade',
     'cat.admin': 'Administração',
     'cat.audit': 'Auditoria',
 
-    // All 17 permissions
+    // All 20 permissions
     'perm.pos.sell': 'Registrar vendas',
     'perm.pos.void_sale': 'Estornar vendas',
     'perm.cash.open_close': 'Abrir e fechar caixa',
@@ -238,6 +239,9 @@ export const AUTH_MESSAGES: Record<'pt' | 'en', Record<string, string>> = {
     'perm.ai.entry': 'Usar entrada inteligente (IA)',
     'perm.summary.view_sales': 'Ver resumo de vendas',
     'perm.summary.view_profit': 'Ver lucro e custos',
+    'perm.customers.view': 'Visualizar clientes e fidelidade',
+    'perm.customers.manage': 'Cadastrar, editar e excluir clientes',
+    'perm.loyalty.adjust': 'Ajustar saldo de fidelidade manualmente',
     'perm.admin.settings': 'Alterar configurações da loja',
     'perm.admin.users': 'Gerenciar usuários',
     'perm.admin.permissions': 'Editar matriz de permissões',
@@ -298,6 +302,11 @@ export const AUTH_MESSAGES: Record<'pt' | 'en', Record<string, string>> = {
     'action.cash.closed': 'Caixa fechado',
     'action.sale.created': 'Venda registrada',
     'action.sale.voided': 'Venda estornada',
+    'action.customer.created': 'Cliente cadastrado',
+    'action.customer.updated': 'Cliente atualizado',
+    'action.customer.deleted': 'Cliente excluído',
+    'action.loyalty.reward_redeemed': 'Recompensa resgatada',
+    'action.loyalty.adjusted': 'Saldo de fidelidade ajustado',
     'action.settings.updated': 'Configuração da loja alterada',
 
     // Errors
@@ -537,17 +546,18 @@ export const AUTH_MESSAGES: Record<'pt' | 'en', Record<string, string>> = {
     'permissions.savedToast': 'Permissions updated successfully.',
     'permissions.unsavedChanges': 'Unsaved changes',
 
-    // Permission categories (all 8)
+    // Permission categories (all 9)
     'cat.pos': 'POS / Sales',
     'cat.cash': 'Cash Register',
     'cat.products': 'Products',
     'cat.stock': 'Stock',
     'cat.ai': 'AI Entry',
     'cat.summary': 'Daily Summary',
+    'cat.customers': 'Customers & Loyalty',
     'cat.admin': 'Administration',
     'cat.audit': 'Audit Log',
 
-    // All 17 permissions
+    // All 20 permissions
     'perm.pos.sell': 'Create sales',
     'perm.pos.void_sale': 'Void sales',
     'perm.cash.open_close': 'Open and close cash register',
@@ -560,6 +570,9 @@ export const AUTH_MESSAGES: Record<'pt' | 'en', Record<string, string>> = {
     'perm.ai.entry': 'Use AI-assisted entry',
     'perm.summary.view_sales': 'View sales summary',
     'perm.summary.view_profit': 'View profit and costs',
+    'perm.customers.view': 'View customers & loyalty',
+    'perm.customers.manage': 'Create, edit, and delete customers',
+    'perm.loyalty.adjust': 'Manually adjust loyalty balance',
     'perm.admin.settings': 'Edit store settings',
     'perm.admin.users': 'Manage users',
     'perm.admin.permissions': 'Edit permission matrix',
@@ -620,6 +633,11 @@ export const AUTH_MESSAGES: Record<'pt' | 'en', Record<string, string>> = {
     'action.cash.closed': 'Cash closed',
     'action.sale.created': 'Sale created',
     'action.sale.voided': 'Sale voided',
+    'action.customer.created': 'Customer created',
+    'action.customer.updated': 'Customer updated',
+    'action.customer.deleted': 'Customer deleted',
+    'action.loyalty.reward_redeemed': 'Loyalty reward redeemed',
+    'action.loyalty.adjusted': 'Loyalty balance adjusted',
     'action.settings.updated': 'Store settings updated',
 
     // Errors

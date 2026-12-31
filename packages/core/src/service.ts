@@ -1,26 +1,39 @@
 import type { DbAdapter, DbTransaction } from './db.js';
 import {
   DEFAULT_DISPATCH_CONFIG,
+  DEFAULT_LOYALTY_CONFIG,
   DEFAULT_STORE_SETTINGS,
+  type AdjustCustomerLoyaltyInput,
   type BulkImportProductsInput,
   type BulkImportProductsResult,
   type CashMovement,
   type CashSession,
   type CloseCashSessionInput,
+  type CreateCustomerInput,
   type CreateProductInput,
   type CreateSaleInput,
   type CreateSaleItemInput,
   type CreateSalePaymentInput,
   type CreateSaleResult,
   type CreateSavedPurchaseInput,
+  type Customer,
+  type CustomerProfile,
+  type CustomerSummary,
+  type CustomerTopProduct,
   type DailySummary,
   type DispatchChannel,
   type DispatchConfig,
   type FinalizeSavedPurchaseInput,
+  type ListCustomersOptions,
+  type ListLoyaltyLedgerOptions,
   type ListProductsOptions,
   type ListSalesOptions,
   type ListSavedPurchasesOptions,
   type ListStockLedgerOptions,
+  type LoyaltyConfig,
+  type LoyaltyLedgerEntry,
+  type LoyaltyLedgerType,
+  type LoyaltyRewardProductConfig,
   type NegativeStockWarning,
   type OpenCashSessionInput,
   type PaymentMethod,
@@ -30,6 +43,7 @@ import {
   type RecordCashMovementInput,
   type RecordStockAdjustmentInput,
   type RecordStockEntryInput,
+  type RedeemCustomerRewardInput,
   type Sale,
   type SaleItem,
   type SalePayment,
@@ -41,6 +55,7 @@ import {
   type SavedPurchaseWithItems,
   type StockLedgerEntry,
   type StoreSettings,
+  type UpdateCustomerInput,
   type UpdateProductInput,
   type UpdateSaleInput,
   type UpdateSavedPurchaseInput,
@@ -50,6 +65,7 @@ import {
   calculateWeightedAverageCostCents,
   convertPackageToMilli,
   generateUuidV7,
+  normalizePhone,
 } from './utils.js';
 
 // Internal SQLite row types (snake_case)
@@ -112,6 +128,7 @@ interface CashMovementRow {
 interface SaleRow {
   id: string;
   cash_session_id: string;
+  customer_id: string | null;
   total_cents: number;
   status: 'completed' | 'voided';
   void_reason: string | null;
@@ -122,6 +139,41 @@ interface SaleRow {
   review_status: SaleReviewStatus;
   sent_at: string | null;
   sent_via: DispatchChannel | null;
+  loyalty_earned_cents: number;
+  loyalty_rewards_unlocked: number;
+  loyalty_rewards_redeemed: number;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+interface CustomerRow {
+  id: string;
+  phone: string;
+  phone_normalized: string;
+  name: string | null;
+  email: string | null;
+  birthday: string | null;
+  notes: string | null;
+  whatsapp_opt_in: number;
+  whatsapp_opt_in_at: string | null;
+  loyalty_progress_cents: number;
+  loyalty_rewards_available: number;
+  last_purchase_at: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+interface LoyaltyLedgerRow {
+  id: string;
+  customer_id: string;
+  type: LoyaltyLedgerType;
+  spend_delta_cents: number;
+  rewards_delta: number;
+  sale_id: string | null;
+  product_id: string | null;
+  reason: string | null;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -168,6 +220,7 @@ interface SaleItemRow {
   unit_price_cents: number;
   unit_cost_cents: number;
   line_total_cents: number;
+  is_loyalty_reward: number;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -253,6 +306,7 @@ function mapSale(row: SaleRow): Sale {
   return {
     id: row.id,
     cashSessionId: row.cash_session_id,
+    customerId: row.customer_id ?? null,
     totalCents: row.total_cents,
     status: row.status,
     voidReason: row.void_reason,
@@ -263,6 +317,45 @@ function mapSale(row: SaleRow): Sale {
     reviewStatus: row.review_status ?? 'pending_review',
     sentAt: row.sent_at ?? null,
     sentVia: row.sent_via ?? null,
+    loyaltyEarnedCents: row.loyalty_earned_cents ?? 0,
+    loyaltyRewardsUnlocked: row.loyalty_rewards_unlocked ?? 0,
+    loyaltyRewardsRedeemed: row.loyalty_rewards_redeemed ?? 0,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deletedAt: row.deleted_at,
+  };
+}
+
+function mapCustomer(row: CustomerRow): Customer {
+  return {
+    id: row.id,
+    phone: row.phone,
+    phoneNormalized: row.phone_normalized,
+    name: row.name ?? null,
+    email: row.email ?? null,
+    birthday: row.birthday ?? null,
+    notes: row.notes ?? null,
+    whatsappOptIn: row.whatsapp_opt_in === 1,
+    whatsappOptInAt: row.whatsapp_opt_in_at ?? null,
+    loyaltyProgressCents: row.loyalty_progress_cents ?? 0,
+    loyaltyRewardsAvailable: row.loyalty_rewards_available ?? 0,
+    lastPurchaseAt: row.last_purchase_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deletedAt: row.deleted_at,
+  };
+}
+
+function mapLoyaltyLedger(row: LoyaltyLedgerRow): LoyaltyLedgerEntry {
+  return {
+    id: row.id,
+    customerId: row.customer_id,
+    type: row.type,
+    spendDeltaCents: row.spend_delta_cents ?? 0,
+    rewardsDelta: row.rewards_delta ?? 0,
+    saleId: row.sale_id ?? null,
+    productId: row.product_id ?? null,
+    reason: row.reason ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at,
@@ -315,6 +408,7 @@ function mapSaleItem(row: SaleItemRow): SaleItem {
     unitPriceCents: row.unit_price_cents,
     unitCostCents: row.unit_cost_cents,
     lineTotalCents: row.line_total_cents,
+    isLoyaltyReward: row.is_loyalty_reward === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at,
@@ -414,6 +508,152 @@ function normalizeDispatchConfig(raw: Partial<DispatchConfig> | null | undefined
   };
 }
 
+function normalizeLoyaltyConfig(raw: Partial<LoyaltyConfig> | null | undefined): LoyaltyConfig {
+  const spendThresholdCents =
+    typeof raw?.spendThresholdCents === 'number' &&
+    Number.isInteger(raw.spendThresholdCents) &&
+    raw.spendThresholdCents >= 0
+      ? raw.spendThresholdCents
+      : DEFAULT_LOYALTY_CONFIG.spendThresholdCents;
+
+  const expirationDays =
+    typeof raw?.expirationDays === 'number' &&
+    Number.isInteger(raw.expirationDays) &&
+    raw.expirationDays > 0
+      ? raw.expirationDays
+      : null;
+
+  const rewardProducts: LoyaltyRewardProductConfig[] = Array.isArray(raw?.rewardProducts)
+    ? raw.rewardProducts
+        .filter(
+          (rp) =>
+            rp &&
+            typeof rp.productId === 'string' &&
+            rp.productId.trim().length > 0 &&
+            typeof rp.qtyMilli === 'number' &&
+            Number.isInteger(rp.qtyMilli) &&
+            rp.qtyMilli > 0,
+        )
+        .map((rp) => ({
+          productId: rp.productId.trim(),
+          qtyMilli: rp.qtyMilli,
+        }))
+    : [];
+
+  return {
+    enabled: Boolean(raw?.enabled),
+    spendThresholdCents,
+    expirationDays,
+    defaultPhoneCountryCode: normalizeOptionalText(raw?.defaultPhoneCountryCode),
+    rewardProducts,
+  };
+}
+
+const MS_PER_DAY = 86_400_000;
+
+function normalizeAndValidatePhone(raw: string): { phone: string; phoneNormalized: string } {
+  const phone = typeof raw === 'string' ? raw.trim() : '';
+  const phoneNormalized = normalizePhone(phone);
+  if (phoneNormalized.length < 6) {
+    throw new Error('Phone number must contain at least 6 digits');
+  }
+  return { phone, phoneNormalized };
+}
+
+function normalizeAndValidateBirthday(raw: string | null | undefined): string | null {
+  const normalized = normalizeOptionalText(raw);
+  if (normalized === null) return null;
+  const fullMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(normalized);
+  const shortMatch = /^(\d{2})-(\d{2})$/.exec(normalized);
+  if (fullMatch) {
+    const month = Number(fullMatch[2]);
+    const day = Number(fullMatch[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) {
+      throw new Error('Birthday must be a valid YYYY-MM-DD or MM-DD date');
+    }
+    return normalized;
+  }
+  if (shortMatch) {
+    const month = Number(shortMatch[1]);
+    const day = Number(shortMatch[2]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) {
+      throw new Error('Birthday must be a valid YYYY-MM-DD or MM-DD date');
+    }
+    return normalized;
+  }
+  throw new Error('Birthday must be formatted as YYYY-MM-DD or MM-DD');
+}
+
+function extractBirthdayMonth(birthday: string | null): number | null {
+  if (!birthday) return null;
+  const fullMatch = /^\d{4}-(\d{2})-\d{2}$/.exec(birthday);
+  if (fullMatch) return Number(fullMatch[1]);
+  const shortMatch = /^(\d{2})-\d{2}$/.exec(birthday);
+  if (shortMatch) return Number(shortMatch[1]);
+  return null;
+}
+
+function shouldExpireLoyalty(
+  customer: CustomerRow,
+  config: LoyaltyConfig,
+  now: string,
+): boolean {
+  if (!config.enabled || config.expirationDays == null || config.expirationDays <= 0) {
+    return false;
+  }
+  if (customer.loyalty_progress_cents <= 0 && customer.loyalty_rewards_available <= 0) {
+    return false;
+  }
+  const refIso = customer.last_purchase_at ?? customer.created_at;
+  const refMs = Date.parse(refIso);
+  const nowMs = Date.parse(now);
+  if (!Number.isFinite(refMs) || !Number.isFinite(nowMs)) {
+    return false;
+  }
+  return nowMs - refMs > config.expirationDays * MS_PER_DAY;
+}
+
+async function applyExpirationIfNeeded(
+  tx: DbTransaction,
+  customer: CustomerRow,
+  config: LoyaltyConfig,
+  now: string,
+): Promise<CustomerRow> {
+  if (!shouldExpireLoyalty(customer, config, now)) {
+    return customer;
+  }
+
+  await tx.execute(
+    `INSERT INTO loyalty_ledger (
+       id, customer_id, type, spend_delta_cents, rewards_delta,
+       sale_id, product_id, reason, created_at, updated_at, deleted_at
+     ) VALUES (?, ?, 'expiration', ?, ?, NULL, NULL, ?, ?, ?, NULL)`,
+    [
+      generateUuidV7(),
+      customer.id,
+      -customer.loyalty_progress_cents,
+      -customer.loyalty_rewards_available,
+      `Loyalty expired after ${config.expirationDays} days of inactivity`,
+      now,
+      now,
+    ],
+  );
+
+  await tx.execute(
+    `UPDATE customers
+     SET loyalty_progress_cents = 0, loyalty_rewards_available = 0, updated_at = ?
+     WHERE id = ?`,
+    [now, customer.id],
+  );
+
+  return {
+    ...customer,
+    loyalty_progress_cents: 0,
+    loyalty_rewards_available: 0,
+    updated_at: now,
+  };
+}
+
 const STORE_CONFIG_KEY = 'store_config';
 
 function normalizeStoreSettings(raw: Partial<StoreSettings> | null | undefined): StoreSettings {
@@ -465,6 +705,7 @@ function normalizeStoreSettings(raw: Partial<StoreSettings> | null | undefined):
         ? paymentMethods
         : DEFAULT_STORE_SETTINGS.paymentMethods.map((m) => ({ ...m })),
     dispatchConfig: normalizeDispatchConfig(raw?.dispatchConfig ?? DEFAULT_DISPATCH_CONFIG),
+    loyaltyConfig: normalizeLoyaltyConfig(raw?.loyaltyConfig ?? DEFAULT_LOYALTY_CONFIG),
   };
 }
 
@@ -478,6 +719,7 @@ async function readStoreSettings(tx: DbTransaction): Promise<StoreSettings> {
       ...DEFAULT_STORE_SETTINGS,
       paymentMethods: DEFAULT_STORE_SETTINGS.paymentMethods.map((m) => ({ ...m })),
       dispatchConfig: { ...DEFAULT_DISPATCH_CONFIG },
+      loyaltyConfig: { ...DEFAULT_LOYALTY_CONFIG, rewardProducts: [] },
     };
   }
   try {
@@ -488,6 +730,7 @@ async function readStoreSettings(tx: DbTransaction): Promise<StoreSettings> {
       ...DEFAULT_STORE_SETTINGS,
       paymentMethods: DEFAULT_STORE_SETTINGS.paymentMethods.map((m) => ({ ...m })),
       dispatchConfig: { ...DEFAULT_DISPATCH_CONFIG },
+      loyaltyConfig: { ...DEFAULT_LOYALTY_CONFIG, rewardProducts: [] },
     };
   }
 }
@@ -596,7 +839,9 @@ async function loadSavedPurchaseWithItems(
 interface PreparedLineItem {
   product: ProductRow;
   qtyMilli: number;
+  unitPriceCents: number;
   lineTotalCents: number;
+  isLoyaltyReward: boolean;
 }
 
 interface PreparedPayment {
@@ -629,9 +874,19 @@ async function prepareLineItems(
     if (!product) {
       throw new Error(`Product not found: ${item.productId}`);
     }
-    const lineTotalCents = calculateLineTotalCents(item.qtyMilli, product.price_cents);
+    const isLoyaltyReward = Boolean(item.isLoyaltyReward);
+    const unitPriceCents = isLoyaltyReward ? 0 : product.price_cents;
+    const lineTotalCents = isLoyaltyReward
+      ? 0
+      : calculateLineTotalCents(item.qtyMilli, product.price_cents);
     totalCents += lineTotalCents;
-    preparedItems.push({ product, qtyMilli: item.qtyMilli, lineTotalCents });
+    preparedItems.push({
+      product,
+      qtyMilli: item.qtyMilli,
+      unitPriceCents,
+      lineTotalCents,
+      isLoyaltyReward,
+    });
   }
 
   return { preparedItems, totalCents };
@@ -699,9 +954,6 @@ async function executeCreateSaleInTx(
   if (input.items.length === 0) {
     throw new Error('Sale must contain at least one item');
   }
-  if (input.payments.length === 0) {
-    throw new Error('Sale must contain at least one payment');
-  }
 
   const reviewStatus: SaleReviewStatus = input.reviewStatus ?? 'pending_review';
   assertSaleReviewStatus(reviewStatus);
@@ -718,28 +970,105 @@ async function executeCreateSaleInTx(
   }
 
   const { preparedItems, totalCents } = await prepareLineItems(tx, input.items);
-  const preparedPayments = await prepareSalePayments(tx, input.payments, totalCents);
+  const rewardItems = preparedItems.filter((item) => item.isLoyaltyReward);
+  const isStandaloneRewardRedemption =
+    totalCents === 0 && preparedItems.length > 0 && rewardItems.length === preparedItems.length;
+
+  const customerId = normalizeOptionalText(input.customerId);
+  if (rewardItems.length > 0 && !customerId) {
+    throw new Error('Customer is required to redeem loyalty rewards');
+  }
+
+  let preparedPayments: PreparedPayment[];
+  if (isStandaloneRewardRedemption) {
+    if (input.payments.length > 0) {
+      throw new Error('Standalone loyalty reward redemption cannot include payments');
+    }
+    preparedPayments = [];
+  } else {
+    if (input.payments.length === 0) {
+      throw new Error('Sale must contain at least one payment');
+    }
+    preparedPayments = await prepareSalePayments(tx, input.payments, totalCents);
+  }
 
   const now = new Date().toISOString();
+  let customer: CustomerRow | null = null;
+  let loyaltyConfig: LoyaltyConfig | null = null;
+  let loyaltyEarnedCents = 0;
+  let unlockedRewards = 0;
+  let rewardsRedeemed = 0;
+  let remainingProgressCents = 0;
+  let finalRewardsAvailable = 0;
+
+  if (customerId) {
+    const rawCustomer = await tx.queryOne<CustomerRow>(
+      'SELECT * FROM customers WHERE id = ? AND deleted_at IS NULL',
+      [customerId],
+    );
+    if (!rawCustomer) {
+      throw new Error(`Customer not found: ${customerId}`);
+    }
+    const settings = await readStoreSettings(tx);
+    loyaltyConfig = settings.loyaltyConfig;
+    customer = await applyExpirationIfNeeded(tx, rawCustomer, loyaltyConfig, now);
+
+    const paidTotalCents = totalCents;
+    rewardsRedeemed = rewardItems.length;
+
+    if (
+      loyaltyConfig.enabled &&
+      loyaltyConfig.spendThresholdCents > 0 &&
+      paidTotalCents > 0
+    ) {
+      const threshold = loyaltyConfig.spendThresholdCents;
+      const newTotalProgress = customer.loyalty_progress_cents + paidTotalCents;
+      unlockedRewards = Math.floor(newTotalProgress / threshold);
+      remainingProgressCents = newTotalProgress % threshold;
+      loyaltyEarnedCents = paidTotalCents;
+    } else {
+      unlockedRewards = 0;
+      remainingProgressCents = customer.loyalty_progress_cents;
+      loyaltyEarnedCents = 0;
+    }
+
+    const availableAfterEarn = customer.loyalty_rewards_available + unlockedRewards;
+    if (rewardsRedeemed > availableAfterEarn) {
+      throw new Error(
+        `Insufficient loyalty rewards available (requested ${rewardsRedeemed}, available ${availableAfterEarn})`,
+      );
+    }
+    finalRewardsAvailable = availableAfterEarn - rewardsRedeemed;
+  }
+
   const saleId = generateUuidV7();
   const negativeStockWarnings: NegativeStockWarning[] = [];
 
+  const customerName = normalizeOptionalText(input.customerName) ?? (customer?.name ?? null);
+  const customerEmail = normalizeOptionalText(input.customerEmail) ?? (customer?.email ?? null);
+  const customerPhone = normalizeOptionalText(input.customerPhone) ?? (customer?.phone ?? null);
+
   await tx.execute(
     `INSERT INTO sales (
-       id, cash_session_id, total_cents, status, void_reason,
+       id, cash_session_id, customer_id, total_cents, status, void_reason,
        customer_name, customer_email, customer_phone, notes,
        review_status, sent_at, sent_via,
+       loyalty_earned_cents, loyalty_rewards_unlocked, loyalty_rewards_redeemed,
        created_at, updated_at, deleted_at
-     ) VALUES (?, ?, ?, 'completed', NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL)`,
+     ) VALUES (?, ?, ?, ?, 'completed', NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, NULL)`,
     [
       saleId,
       input.cashSessionId,
+      customer?.id ?? null,
       totalCents,
-      normalizeOptionalText(input.customerName),
-      normalizeOptionalText(input.customerEmail),
-      normalizeOptionalText(input.customerPhone),
+      customerName,
+      customerEmail,
+      customerPhone,
       normalizeOptionalText(input.notes),
       reviewStatus,
+      loyaltyEarnedCents,
+      unlockedRewards,
+      rewardsRedeemed,
       now,
       now,
     ],
@@ -753,9 +1082,9 @@ async function executeCreateSaleInTx(
     await tx.execute(
       `INSERT INTO sale_items (
          id, sale_id, product_id, product_name, unit, qty_milli,
-         unit_price_cents, unit_cost_cents, line_total_cents,
+         unit_price_cents, unit_cost_cents, line_total_cents, is_loyalty_reward,
          created_at, updated_at, deleted_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
       [
         itemId,
         saleId,
@@ -763,9 +1092,10 @@ async function executeCreateSaleInTx(
         prep.product.name,
         prep.product.unit,
         prep.qtyMilli,
-        prep.product.price_cents,
+        prep.unitPriceCents,
         prep.product.cost_cents,
         prep.lineTotalCents,
+        prep.isLoyaltyReward ? 1 : 0,
         now,
         now,
       ],
@@ -786,12 +1116,13 @@ async function executeCreateSaleInTx(
       `INSERT INTO stock_ledger (
          id, product_id, type, qty_milli, unit_cost_cents, reason, reference_id,
          created_at, updated_at, deleted_at
-       ) VALUES (?, ?, 'saida_venda', ?, ?, 'Venda', ?, ?, ?, NULL)`,
+       ) VALUES (?, ?, 'saida_venda', ?, ?, ?, ?, ?, ?, NULL)`,
       [
         generateUuidV7(),
         prep.product.id,
         -prep.qtyMilli,
         prep.product.cost_cents,
+        prep.isLoyaltyReward ? 'Resgate fidelidade' : 'Venda',
         saleId,
         now,
         now,
@@ -830,6 +1161,56 @@ async function executeCreateSaleInTx(
         now,
         now,
       ],
+    );
+  }
+
+  if (customer && loyaltyConfig) {
+    if (loyaltyConfig.enabled && totalCents > 0) {
+      await tx.execute(
+        `INSERT INTO loyalty_ledger (
+           id, customer_id, type, spend_delta_cents, rewards_delta,
+           sale_id, product_id, reason, created_at, updated_at, deleted_at
+         ) VALUES (?, ?, 'earn', ?, 0, ?, NULL, 'Purchase earned loyalty progress', ?, ?, NULL)`,
+        [generateUuidV7(), customer.id, totalCents, saleId, now, now],
+      );
+    }
+
+    if (unlockedRewards > 0) {
+      await tx.execute(
+        `INSERT INTO loyalty_ledger (
+           id, customer_id, type, spend_delta_cents, rewards_delta,
+           sale_id, product_id, reason, created_at, updated_at, deleted_at
+         ) VALUES (?, ?, 'reward_unlocked', ?, ?, ?, NULL, ?, ?, ?, NULL)`,
+        [
+          generateUuidV7(),
+          customer.id,
+          -(unlockedRewards * loyaltyConfig.spendThresholdCents),
+          unlockedRewards,
+          saleId,
+          `Unlocked ${unlockedRewards} loyalty reward(s)`,
+          now,
+          now,
+        ],
+      );
+    }
+
+    for (const rewardItem of rewardItems) {
+      await tx.execute(
+        `INSERT INTO loyalty_ledger (
+           id, customer_id, type, spend_delta_cents, rewards_delta,
+           sale_id, product_id, reason, created_at, updated_at, deleted_at
+         ) VALUES (?, ?, 'redeem', 0, -1, ?, ?, 'Redeemed loyalty reward', ?, ?, NULL)`,
+        [generateUuidV7(), customer.id, saleId, rewardItem.product.id, now, now],
+      );
+    }
+
+    const nextLastPurchaseAt = totalCents > 0 ? now : customer.last_purchase_at;
+    await tx.execute(
+      `UPDATE customers
+       SET loyalty_progress_cents = ?, loyalty_rewards_available = ?,
+           last_purchase_at = ?, updated_at = ?
+       WHERE id = ?`,
+      [remainingProgressCents, finalRewardsAvailable, nextLastPurchaseAt, now, customer.id],
     );
   }
 
@@ -898,6 +1279,21 @@ export interface MercadinService {
 
   // Analytics
   getDailySummary(dateIso?: string): Promise<DailySummary>;
+
+  // Customers & Loyalty
+  createCustomer(input: CreateCustomerInput): Promise<Customer>;
+  updateCustomer(id: string, input: UpdateCustomerInput): Promise<Customer>;
+  softDeleteCustomer(id: string): Promise<void>;
+  getCustomerById(id: string): Promise<Customer | null>;
+  getCustomerByPhone(phone: string): Promise<Customer | null>;
+  listCustomers(options?: ListCustomersOptions): Promise<CustomerSummary[]>;
+  getCustomerProfile(customerId: string): Promise<CustomerProfile | null>;
+  adjustCustomerLoyalty(input: AdjustCustomerLoyaltyInput): Promise<{
+    customer: Customer;
+    entry: LoyaltyLedgerEntry;
+  }>;
+  listLoyaltyLedger(options?: ListLoyaltyLedgerOptions): Promise<LoyaltyLedgerEntry[]>;
+  redeemCustomerReward(input: RedeemCustomerRewardInput): Promise<CreateSaleResult>;
 
   // Store Settings
   getStoreSettings(): Promise<StoreSettings>;
@@ -1680,6 +2076,20 @@ export function createMercadinService(db: DbAdapter): MercadinService {
         let nextTotalCents = saleRow.total_cents;
 
         if (input.items !== undefined) {
+          const existingRewardItem = await tx.queryOne<{ id: string }>(
+            'SELECT id FROM sale_items WHERE sale_id = ? AND is_loyalty_reward = 1 AND deleted_at IS NULL LIMIT 1',
+            [saleId],
+          );
+          if (
+            (saleRow.loyalty_earned_cents ?? 0) > 0 ||
+            (saleRow.loyalty_rewards_unlocked ?? 0) > 0 ||
+            (saleRow.loyalty_rewards_redeemed ?? 0) > 0 ||
+            existingRewardItem !== null
+          ) {
+            throw new Error(
+              'Cannot edit items on a sale with loyalty activity; void and recreate the sale instead',
+            );
+          }
           const prepared = await prepareLineItems(tx, input.items);
           preparedItems = prepared.preparedItems;
           nextTotalCents = prepared.totalCents;
@@ -1959,6 +2369,129 @@ export function createMercadinService(db: DbAdapter): MercadinService {
               now,
             ],
           );
+        }
+
+        const earnedCents = saleRow.loyalty_earned_cents ?? 0;
+        const unlockedCount = saleRow.loyalty_rewards_unlocked ?? 0;
+        const redeemedCount = saleRow.loyalty_rewards_redeemed ?? 0;
+        if (
+          saleRow.customer_id &&
+          (earnedCents > 0 || unlockedCount > 0 || redeemedCount > 0)
+        ) {
+          const customer = await tx.queryOne<CustomerRow>(
+            'SELECT * FROM customers WHERE id = ?',
+            [saleRow.customer_id],
+          );
+          if (customer) {
+            const unlockLedgerRow = await tx.queryOne<{ total_spend_delta: number | null }>(
+              `SELECT SUM(spend_delta_cents) AS total_spend_delta
+               FROM loyalty_ledger
+               WHERE sale_id = ? AND type = 'reward_unlocked' AND deleted_at IS NULL`,
+              [saleId],
+            );
+            const unlockedSpendDelta = unlockLedgerRow?.total_spend_delta ?? 0;
+            const unlockedSpendPerReward =
+              unlockedCount > 0 ? Math.abs(unlockedSpendDelta) / unlockedCount : 0;
+
+            const availableBeforeUnlockReversal =
+              customer.loyalty_rewards_available + redeemedCount;
+            const actualUnlockedReversed = Math.min(unlockedCount, availableBeforeUnlockReversal);
+            const spendReversalFromUnlock = Math.round(
+              actualUnlockedReversed * unlockedSpendPerReward,
+            );
+
+            const nextProgressCents = Math.max(
+              0,
+              customer.loyalty_progress_cents - earnedCents + spendReversalFromUnlock,
+            );
+            const nextRewardsAvailable = Math.max(
+              0,
+              availableBeforeUnlockReversal - unlockedCount,
+            );
+
+            if (earnedCents > 0) {
+              await tx.execute(
+                `INSERT INTO loyalty_ledger (
+                   id, customer_id, type, spend_delta_cents, rewards_delta,
+                   sale_id, product_id, reason, created_at, updated_at, deleted_at
+                 ) VALUES (?, ?, 'reversal', ?, 0, ?, NULL, ?, ?, ?, NULL)`,
+                [
+                  generateUuidV7(),
+                  customer.id,
+                  -earnedCents,
+                  saleId,
+                  `Reversal (void): ${trimmedReason}`,
+                  now,
+                  now,
+                ],
+              );
+            }
+
+            if (unlockedCount > 0) {
+              await tx.execute(
+                `INSERT INTO loyalty_ledger (
+                   id, customer_id, type, spend_delta_cents, rewards_delta,
+                   sale_id, product_id, reason, created_at, updated_at, deleted_at
+                 ) VALUES (?, ?, 'reversal', ?, ?, ?, NULL, ?, ?, ?, NULL)`,
+                [
+                  generateUuidV7(),
+                  customer.id,
+                  spendReversalFromUnlock,
+                  -unlockedCount,
+                  saleId,
+                  `Reversal unlocked reward(s) (void): ${trimmedReason}`,
+                  now,
+                  now,
+                ],
+              );
+            }
+
+            if (redeemedCount > 0) {
+              const redeemedItems = itemRows.filter((item) => item.is_loyalty_reward === 1);
+              if (redeemedItems.length === redeemedCount) {
+                for (const rItem of redeemedItems) {
+                  await tx.execute(
+                    `INSERT INTO loyalty_ledger (
+                       id, customer_id, type, spend_delta_cents, rewards_delta,
+                       sale_id, product_id, reason, created_at, updated_at, deleted_at
+                     ) VALUES (?, ?, 'reversal', 0, 1, ?, ?, ?, ?, ?, NULL)`,
+                    [
+                      generateUuidV7(),
+                      customer.id,
+                      saleId,
+                      rItem.product_id,
+                      `Reversal redeemed reward (void): ${trimmedReason}`,
+                      now,
+                      now,
+                    ],
+                  );
+                }
+              } else {
+                await tx.execute(
+                  `INSERT INTO loyalty_ledger (
+                     id, customer_id, type, spend_delta_cents, rewards_delta,
+                     sale_id, product_id, reason, created_at, updated_at, deleted_at
+                   ) VALUES (?, ?, 'reversal', 0, ?, ?, NULL, ?, ?, ?, NULL)`,
+                  [
+                    generateUuidV7(),
+                    customer.id,
+                    redeemedCount,
+                    saleId,
+                    `Reversal redeemed reward(s) (void): ${trimmedReason}`,
+                    now,
+                    now,
+                  ],
+                );
+              }
+            }
+
+            await tx.execute(
+              `UPDATE customers
+               SET loyalty_progress_cents = ?, loyalty_rewards_available = ?, updated_at = ?
+               WHERE id = ?`,
+              [nextProgressCents, nextRewardsAvailable, now, customer.id],
+            );
+          }
         }
 
         const updatedRow = await tx.queryOne<SaleRow>('SELECT * FROM sales WHERE id = ?', [saleId]);
@@ -2429,6 +2962,512 @@ export function createMercadinService(db: DbAdapter): MercadinService {
     },
 
     // -------------------------------------------------------------------------
+    // Customers & Loyalty
+    // -------------------------------------------------------------------------
+    async createCustomer(input: CreateCustomerInput): Promise<Customer> {
+      const { phone, phoneNormalized } = normalizeAndValidatePhone(input.phone);
+      const name = normalizeOptionalText(input.name);
+      const email = normalizeOptionalText(input.email);
+      const birthday = normalizeAndValidateBirthday(input.birthday);
+      const notes = normalizeOptionalText(input.notes);
+      const whatsappOptIn = Boolean(input.whatsappOptIn);
+
+      return db.transaction(async (tx) => {
+        const existing = await tx.queryOne<{ id: string }>(
+          'SELECT id FROM customers WHERE phone_normalized = ? AND deleted_at IS NULL LIMIT 1',
+          [phoneNormalized],
+        );
+        if (existing) {
+          throw new Error(`Customer with phone ${phone} already exists`);
+        }
+
+        const id = generateUuidV7();
+        const now = new Date().toISOString();
+        const whatsappOptInAt = whatsappOptIn ? now : null;
+
+        await tx.execute(
+          `INSERT INTO customers (
+             id, phone, phone_normalized, name, email, birthday, notes,
+             whatsapp_opt_in, whatsapp_opt_in_at,
+             loyalty_progress_cents, loyalty_rewards_available,
+             last_purchase_at, created_at, updated_at, deleted_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?, NULL)`,
+          [
+            id,
+            phone,
+            phoneNormalized,
+            name,
+            email,
+            birthday,
+            notes,
+            whatsappOptIn ? 1 : 0,
+            whatsappOptInAt,
+            now,
+            now,
+          ],
+        );
+
+        const row = await tx.queryOne<CustomerRow>('SELECT * FROM customers WHERE id = ?', [id]);
+        return mapCustomer(row!);
+      });
+    },
+
+    async updateCustomer(id: string, input: UpdateCustomerInput): Promise<Customer> {
+      return db.transaction(async (tx) => {
+        const existing = await tx.queryOne<CustomerRow>(
+          'SELECT * FROM customers WHERE id = ? AND deleted_at IS NULL',
+          [id],
+        );
+        if (!existing) {
+          throw new Error(`Customer not found: ${id}`);
+        }
+
+        let phone = existing.phone;
+        let phoneNormalized = existing.phone_normalized;
+        if (input.phone !== undefined) {
+          const parsed = normalizeAndValidatePhone(input.phone);
+          phone = parsed.phone;
+          phoneNormalized = parsed.phoneNormalized;
+          if (phoneNormalized !== existing.phone_normalized) {
+            const conflict = await tx.queryOne<{ id: string }>(
+              'SELECT id FROM customers WHERE phone_normalized = ? AND id != ? AND deleted_at IS NULL LIMIT 1',
+              [phoneNormalized, id],
+            );
+            if (conflict) {
+              throw new Error(`Customer with phone ${phone} already exists`);
+            }
+          }
+        }
+
+        const name =
+          input.name !== undefined ? normalizeOptionalText(input.name) : (existing.name ?? null);
+        const email =
+          input.email !== undefined ? normalizeOptionalText(input.email) : (existing.email ?? null);
+        const birthday =
+          input.birthday !== undefined
+            ? normalizeAndValidateBirthday(input.birthday)
+            : (existing.birthday ?? null);
+        const notes =
+          input.notes !== undefined ? normalizeOptionalText(input.notes) : (existing.notes ?? null);
+
+        const now = new Date().toISOString();
+        let whatsappOptIn = existing.whatsapp_opt_in;
+        let whatsappOptInAt = existing.whatsapp_opt_in_at ?? null;
+        if (input.whatsappOptIn !== undefined) {
+          const nextOptIn = input.whatsappOptIn ? 1 : 0;
+          if (nextOptIn === 1 && existing.whatsapp_opt_in === 0) {
+            whatsappOptInAt = now;
+          } else if (nextOptIn === 0) {
+            whatsappOptInAt = null;
+          }
+          whatsappOptIn = nextOptIn;
+        }
+
+        await tx.execute(
+          `UPDATE customers
+           SET phone = ?, phone_normalized = ?, name = ?, email = ?, birthday = ?,
+               notes = ?, whatsapp_opt_in = ?, whatsapp_opt_in_at = ?, updated_at = ?
+           WHERE id = ?`,
+          [
+            phone,
+            phoneNormalized,
+            name,
+            email,
+            birthday,
+            notes,
+            whatsappOptIn,
+            whatsappOptInAt,
+            now,
+            id,
+          ],
+        );
+
+        const updated = await tx.queryOne<CustomerRow>('SELECT * FROM customers WHERE id = ?', [id]);
+        return mapCustomer(updated!);
+      });
+    },
+
+    async softDeleteCustomer(id: string): Promise<void> {
+      const now = new Date().toISOString();
+      const result = await db.execute(
+        'UPDATE customers SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+        [now, now, id],
+      );
+      if (result.changes === 0) {
+        throw new Error(`Customer not found: ${id}`);
+      }
+    },
+
+    async getCustomerById(id: string): Promise<Customer | null> {
+      const row = await db.queryOne<CustomerRow>(
+        'SELECT * FROM customers WHERE id = ? AND deleted_at IS NULL',
+        [id],
+      );
+      if (!row) return null;
+
+      const settings = await readStoreSettings(db);
+      const now = new Date().toISOString();
+      if (!shouldExpireLoyalty(row, settings.loyaltyConfig, now)) {
+        return mapCustomer(row);
+      }
+
+      return db.transaction(async (tx) => {
+        const fresh = await tx.queryOne<CustomerRow>(
+          'SELECT * FROM customers WHERE id = ? AND deleted_at IS NULL',
+          [id],
+        );
+        if (!fresh) return null;
+        const freshSettings = await readStoreSettings(tx);
+        const updated = await applyExpirationIfNeeded(tx, fresh, freshSettings.loyaltyConfig, now);
+        return mapCustomer(updated);
+      });
+    },
+
+    async getCustomerByPhone(phone: string): Promise<Customer | null> {
+      const normalized = normalizePhone(phone);
+      if (!normalized) return null;
+
+      const row = await db.queryOne<CustomerRow>(
+        'SELECT * FROM customers WHERE phone_normalized = ? AND deleted_at IS NULL LIMIT 1',
+        [normalized],
+      );
+      if (!row) return null;
+
+      const settings = await readStoreSettings(db);
+      const now = new Date().toISOString();
+      if (!shouldExpireLoyalty(row, settings.loyaltyConfig, now)) {
+        return mapCustomer(row);
+      }
+
+      return db.transaction(async (tx) => {
+        const fresh = await tx.queryOne<CustomerRow>(
+          'SELECT * FROM customers WHERE id = ? AND deleted_at IS NULL',
+          [row.id],
+        );
+        if (!fresh) return null;
+        const freshSettings = await readStoreSettings(tx);
+        const updated = await applyExpirationIfNeeded(tx, fresh, freshSettings.loyaltyConfig, now);
+        return mapCustomer(updated);
+      });
+    },
+
+    async listCustomers(options?: ListCustomersOptions): Promise<CustomerSummary[]> {
+      if (options?.birthdayMonth !== undefined) {
+        assertInteger(options.birthdayMonth, 'birthdayMonth');
+        if (options.birthdayMonth < 1 || options.birthdayMonth > 12) {
+          throw new Error('birthdayMonth must be between 1 and 12');
+        }
+      }
+
+      const conditions: string[] = ['deleted_at IS NULL'];
+      const params: Array<string | number> = [];
+
+      if (options?.whatsappOptInOnly) {
+        conditions.push('whatsapp_opt_in = 1');
+      }
+
+      if (options?.search && options.search.trim().length > 0) {
+        const trimmed = options.search.trim();
+        const pattern = `%${trimmed}%`;
+        const digits = normalizePhone(trimmed);
+        if (digits.length > 0) {
+          conditions.push('(name LIKE ? OR phone LIKE ? OR phone_normalized LIKE ?)');
+          params.push(pattern, pattern, `%${digits}%`);
+        } else {
+          conditions.push('(name LIKE ? OR phone LIKE ?)');
+          params.push(pattern, pattern);
+        }
+      }
+
+      const rows = await db.query<CustomerRow>(
+        `SELECT * FROM customers
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY COALESCE(NULLIF(name, ''), phone) ASC, phone ASC`,
+        params,
+      );
+
+      const settings = await readStoreSettings(db);
+      const now = new Date().toISOString();
+      const hydratedRows: CustomerRow[] = [];
+
+      for (const row of rows) {
+        if (shouldExpireLoyalty(row, settings.loyaltyConfig, now)) {
+          const refreshed = await db.transaction(async (tx) => {
+            const fresh = await tx.queryOne<CustomerRow>(
+              'SELECT * FROM customers WHERE id = ? AND deleted_at IS NULL',
+              [row.id],
+            );
+            if (!fresh) return null;
+            const freshSettings = await readStoreSettings(tx);
+            return applyExpirationIfNeeded(tx, fresh, freshSettings.loyaltyConfig, now);
+          });
+          if (refreshed) hydratedRows.push(refreshed);
+        } else {
+          hydratedRows.push(row);
+        }
+      }
+
+      const filteredRows = hydratedRows.filter((row) => {
+        if (options?.hasAvailableRewards === true && row.loyalty_rewards_available <= 0) {
+          return false;
+        }
+        if (options?.hasAvailableRewards === false && row.loyalty_rewards_available > 0) {
+          return false;
+        }
+        if (options?.birthdayMonth !== undefined) {
+          if (extractBirthdayMonth(row.birthday) !== options.birthdayMonth) {
+            return false;
+          }
+        }
+        return true;
+      });
+
+      if (filteredRows.length === 0) {
+        return [];
+      }
+
+      const statsRows = await db.query<{
+        customer_id: string;
+        total_spent_cents: number | null;
+        purchase_count: number;
+      }>(
+        `SELECT
+           customer_id,
+           SUM(total_cents) AS total_spent_cents,
+           COUNT(*) AS purchase_count
+         FROM sales
+         WHERE customer_id IS NOT NULL
+           AND status = 'completed'
+           AND deleted_at IS NULL
+         GROUP BY customer_id`,
+      );
+      const statsMap = new Map<string, { totalSpentCents: number; purchaseCount: number }>();
+      for (const s of statsRows) {
+        statsMap.set(s.customer_id, {
+          totalSpentCents: s.total_spent_cents ?? 0,
+          purchaseCount: s.purchase_count ?? 0,
+        });
+      }
+
+      return filteredRows.map((row) => {
+        const stats = statsMap.get(row.id) ?? { totalSpentCents: 0, purchaseCount: 0 };
+        const avgTicketCents =
+          stats.purchaseCount > 0 ? Math.round(stats.totalSpentCents / stats.purchaseCount) : 0;
+        return {
+          ...mapCustomer(row),
+          totalSpentCents: stats.totalSpentCents,
+          purchaseCount: stats.purchaseCount,
+          avgTicketCents,
+        };
+      });
+    },
+
+    async getCustomerProfile(customerId: string): Promise<CustomerProfile | null> {
+      const existing = await db.queryOne<CustomerRow>(
+        'SELECT * FROM customers WHERE id = ? AND deleted_at IS NULL',
+        [customerId],
+      );
+      if (!existing) return null;
+
+      const settings = await readStoreSettings(db);
+      const now = new Date().toISOString();
+      let customerRow = existing;
+      if (shouldExpireLoyalty(existing, settings.loyaltyConfig, now)) {
+        const refreshed = await db.transaction(async (tx) => {
+          const fresh = await tx.queryOne<CustomerRow>(
+            'SELECT * FROM customers WHERE id = ? AND deleted_at IS NULL',
+            [customerId],
+          );
+          if (!fresh) return null;
+          const freshSettings = await readStoreSettings(tx);
+          return applyExpirationIfNeeded(tx, fresh, freshSettings.loyaltyConfig, now);
+        });
+        if (!refreshed) return null;
+        customerRow = refreshed;
+      }
+
+      const saleRows = await db.query<SaleRow>(
+        `SELECT * FROM sales
+         WHERE customer_id = ? AND status = 'completed' AND deleted_at IS NULL
+         ORDER BY created_at DESC, id DESC`,
+        [customerId],
+      );
+
+      let totalSpentCents = 0;
+      const recentSales: SaleWithDetails[] = [];
+      for (const sRow of saleRows) {
+        totalSpentCents += sRow.total_cents;
+        recentSales.push(await loadSaleWithDetails(db, sRow));
+      }
+      const purchaseCount = saleRows.length;
+      const avgTicketCents = purchaseCount > 0 ? Math.round(totalSpentCents / purchaseCount) : 0;
+
+      const topProductRows = await db.query<{
+        product_id: string;
+        product_name: string;
+        unit: 'un' | 'kg';
+        total_qty_milli: number;
+        total_spent_cents: number;
+        purchase_count: number;
+      }>(
+        `SELECT
+           si.product_id,
+           MAX(si.product_name) AS product_name,
+           MAX(si.unit) AS unit,
+           SUM(si.qty_milli) AS total_qty_milli,
+           SUM(si.line_total_cents) AS total_spent_cents,
+           COUNT(DISTINCT si.sale_id) AS purchase_count
+         FROM sale_items si
+         INNER JOIN sales s ON s.id = si.sale_id
+         WHERE s.customer_id = ?
+           AND s.status = 'completed'
+           AND s.deleted_at IS NULL
+           AND si.deleted_at IS NULL
+         GROUP BY si.product_id
+         ORDER BY total_spent_cents DESC, total_qty_milli DESC
+         LIMIT 10`,
+        [customerId],
+      );
+
+      const topProducts: CustomerTopProduct[] = topProductRows.map((row) => ({
+        productId: row.product_id,
+        productName: row.product_name,
+        unit: row.unit,
+        totalQtyMilli: row.total_qty_milli,
+        totalSpentCents: row.total_spent_cents,
+        purchaseCount: row.purchase_count,
+      }));
+
+      const ledgerRows = await db.query<LoyaltyLedgerRow>(
+        `SELECT * FROM loyalty_ledger
+         WHERE customer_id = ? AND deleted_at IS NULL
+         ORDER BY created_at DESC, id DESC`,
+        [customerId],
+      );
+
+      return {
+        customer: mapCustomer(customerRow),
+        totalSpentCents,
+        purchaseCount,
+        avgTicketCents,
+        topProducts,
+        recentSales,
+        loyaltyLedger: ledgerRows.map(mapLoyaltyLedger),
+      };
+    },
+
+    async adjustCustomerLoyalty(input: AdjustCustomerLoyaltyInput) {
+      const spendDeltaCents = input.spendDeltaCents ?? 0;
+      const rewardsDelta = input.rewardsDelta ?? 0;
+      assertInteger(spendDeltaCents, 'spendDeltaCents');
+      assertInteger(rewardsDelta, 'rewardsDelta');
+      if (spendDeltaCents === 0 && rewardsDelta === 0) {
+        throw new Error('At least one of spendDeltaCents or rewardsDelta must be non-zero');
+      }
+      const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+      if (!reason) {
+        throw new Error('Adjustment reason is required');
+      }
+
+      return db.transaction(async (tx) => {
+        const rawCustomer = await tx.queryOne<CustomerRow>(
+          'SELECT * FROM customers WHERE id = ? AND deleted_at IS NULL',
+          [input.customerId],
+        );
+        if (!rawCustomer) {
+          throw new Error(`Customer not found: ${input.customerId}`);
+        }
+
+        const now = new Date().toISOString();
+        const settings = await readStoreSettings(tx);
+        const customer = await applyExpirationIfNeeded(tx, rawCustomer, settings.loyaltyConfig, now);
+
+        const nextProgressCents = customer.loyalty_progress_cents + spendDeltaCents;
+        const nextRewardsAvailable = customer.loyalty_rewards_available + rewardsDelta;
+        if (nextProgressCents < 0) {
+          throw new Error('Resulting loyalty progress cannot be negative');
+        }
+        if (nextRewardsAvailable < 0) {
+          throw new Error('Resulting loyalty rewards cannot be negative');
+        }
+
+        const entryId = generateUuidV7();
+        await tx.execute(
+          `INSERT INTO loyalty_ledger (
+             id, customer_id, type, spend_delta_cents, rewards_delta,
+             sale_id, product_id, reason, created_at, updated_at, deleted_at
+           ) VALUES (?, ?, 'manual_adjust', ?, ?, NULL, NULL, ?, ?, ?, NULL)`,
+          [entryId, customer.id, spendDeltaCents, rewardsDelta, reason, now, now],
+        );
+
+        await tx.execute(
+          `UPDATE customers
+           SET loyalty_progress_cents = ?, loyalty_rewards_available = ?, updated_at = ?
+           WHERE id = ?`,
+          [nextProgressCents, nextRewardsAvailable, now, customer.id],
+        );
+
+        const updatedCustomer = await tx.queryOne<CustomerRow>(
+          'SELECT * FROM customers WHERE id = ?',
+          [customer.id],
+        );
+        const entryRow = await tx.queryOne<LoyaltyLedgerRow>(
+          'SELECT * FROM loyalty_ledger WHERE id = ?',
+          [entryId],
+        );
+        return {
+          customer: mapCustomer(updatedCustomer!),
+          entry: mapLoyaltyLedger(entryRow!),
+        };
+      });
+    },
+
+    async listLoyaltyLedger(options?: ListLoyaltyLedgerOptions): Promise<LoyaltyLedgerEntry[]> {
+      const conditions: string[] = ['deleted_at IS NULL'];
+      const params: Array<string | number> = [];
+
+      if (options?.customerId) {
+        conditions.push('customer_id = ?');
+        params.push(options.customerId);
+      }
+
+      const limitClause = options?.limit ? `LIMIT ${Math.max(1, Math.floor(options.limit))}` : '';
+      const rows = await db.query<LoyaltyLedgerRow>(
+        `SELECT * FROM loyalty_ledger
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY created_at DESC, id DESC
+         ${limitClause}`,
+        params,
+      );
+      return rows.map(mapLoyaltyLedger);
+    },
+
+    async redeemCustomerReward(input: RedeemCustomerRewardInput): Promise<CreateSaleResult> {
+      return db.transaction(async (tx) => {
+        const settings = await readStoreSettings(tx);
+        const rewardCfg = settings.loyaltyConfig.rewardProducts.find(
+          (rp) => rp.productId === input.productId,
+        );
+        if (!rewardCfg) {
+          throw new Error(`Product is not configured as a loyalty reward: ${input.productId}`);
+        }
+        const qtyMilli = input.qtyMilli ?? rewardCfg.qtyMilli;
+        assertInteger(qtyMilli, 'qtyMilli');
+        if (qtyMilli <= 0) {
+          throw new Error('qtyMilli must be greater than zero');
+        }
+
+        return executeCreateSaleInTx(tx, {
+          cashSessionId: input.cashSessionId,
+          customerId: input.customerId,
+          items: [{ productId: input.productId, qtyMilli, isLoyaltyReward: true }],
+          payments: [],
+          notes: input.notes ?? null,
+        });
+      });
+    },
+
+    // -------------------------------------------------------------------------
     // Store Settings
     // -------------------------------------------------------------------------
     async getStoreSettings(): Promise<StoreSettings> {
@@ -2446,6 +3485,15 @@ export function createMercadinService(db: DbAdapter): MercadinService {
             patch.dispatchConfig !== undefined
               ? { ...current.dispatchConfig, ...patch.dispatchConfig }
               : current.dispatchConfig,
+          loyaltyConfig:
+            patch.loyaltyConfig !== undefined
+              ? {
+                  ...current.loyaltyConfig,
+                  ...patch.loyaltyConfig,
+                  rewardProducts:
+                    patch.loyaltyConfig.rewardProducts ?? current.loyaltyConfig.rewardProducts,
+                }
+              : current.loyaltyConfig,
         });
         const now = new Date().toISOString();
         await tx.execute(

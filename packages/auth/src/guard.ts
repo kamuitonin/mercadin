@@ -1,26 +1,32 @@
 import type {
+  AdjustCustomerLoyaltyInput,
   BulkImportProductsInput,
   BulkImportProductsResult,
   CashMovement,
   CashSession,
   CloseCashSessionInput,
+  CreateCustomerInput,
   CreateProductInput,
   CreateSaleInput,
   CreateSaleResult,
   CreateSavedPurchaseInput,
+  Customer,
   DispatchChannel,
   FinalizeSavedPurchaseInput,
+  LoyaltyLedgerEntry,
   MercadinService,
   OpenCashSessionInput,
   Product,
   RecordCashMovementInput,
   RecordStockAdjustmentInput,
   RecordStockEntryInput,
+  RedeemCustomerRewardInput,
   SaleReviewStatus,
   SaleWithDetails,
   SavedPurchaseWithItems,
   StockLedgerEntry,
   StoreSettings,
+  UpdateCustomerInput,
   UpdateProductInput,
   UpdateSaleInput,
   UpdateSavedPurchaseInput,
@@ -306,6 +312,8 @@ export function createGuardedMercadinService(
             totalCents: result.sale.totalCents,
             itemCount: result.sale.items.length,
             paymentMethods: result.sale.payments.map((p) => p.method),
+            customerId: result.sale.customerId ?? null,
+            loyaltyRewardsRedeemed: result.sale.loyaltyRewardsRedeemed,
           },
         });
       }
@@ -553,6 +561,117 @@ export function createGuardedMercadinService(
     // Analytics
     // -------------------------------------------------------------------------
     getDailySummary: (dateIso) => coreService.getDailySummary(dateIso),
+
+    // -------------------------------------------------------------------------
+    // Customers & Loyalty
+    // -------------------------------------------------------------------------
+    async createCustomer(input: CreateCustomerInput): Promise<Customer> {
+      const { enforced, actor } = await guardMutation('customers.manage');
+      const customer = await coreService.createCustomer(input);
+      if (enforced && actor) {
+        await authService.recordAuditLog({
+          actorUserId: actor.id,
+          actorUsername: actor.username,
+          actorRole: actor.role,
+          action: 'customer.created',
+          entityType: 'customer',
+          entityId: customer.id,
+          metadata: {
+            phone: customer.phone,
+            name: customer.name,
+            whatsappOptIn: customer.whatsappOptIn,
+          },
+        });
+      }
+      return customer;
+    },
+
+    async updateCustomer(id: string, input: UpdateCustomerInput): Promise<Customer> {
+      const { enforced, actor } = await guardMutation('customers.manage');
+      const customer = await coreService.updateCustomer(id, input);
+      if (enforced && actor) {
+        await authService.recordAuditLog({
+          actorUserId: actor.id,
+          actorUsername: actor.username,
+          actorRole: actor.role,
+          action: 'customer.updated',
+          entityType: 'customer',
+          entityId: customer.id,
+          metadata: {
+            changedFields: Object.keys(input),
+            whatsappOptIn: customer.whatsappOptIn,
+          },
+        });
+      }
+      return customer;
+    },
+
+    async softDeleteCustomer(id: string): Promise<void> {
+      const { enforced, actor } = await guardMutation('customers.manage');
+      await coreService.softDeleteCustomer(id);
+      if (enforced && actor) {
+        await authService.recordAuditLog({
+          actorUserId: actor.id,
+          actorUsername: actor.username,
+          actorRole: actor.role,
+          action: 'customer.deleted',
+          entityType: 'customer',
+          entityId: id,
+        });
+      }
+    },
+
+    getCustomerById: (id) => coreService.getCustomerById(id),
+    getCustomerByPhone: (phone) => coreService.getCustomerByPhone(phone),
+    listCustomers: (options) => coreService.listCustomers(options),
+    getCustomerProfile: (customerId) => coreService.getCustomerProfile(customerId),
+
+    async adjustCustomerLoyalty(input: AdjustCustomerLoyaltyInput): Promise<{
+      customer: Customer;
+      entry: LoyaltyLedgerEntry;
+    }> {
+      const { enforced, actor } = await guardMutation('loyalty.adjust');
+      const result = await coreService.adjustCustomerLoyalty(input);
+      if (enforced && actor) {
+        await authService.recordAuditLog({
+          actorUserId: actor.id,
+          actorUsername: actor.username,
+          actorRole: actor.role,
+          action: 'loyalty.adjusted',
+          entityType: 'customer',
+          entityId: result.customer.id,
+          metadata: {
+            spendDeltaCents: input.spendDeltaCents ?? 0,
+            rewardsDelta: input.rewardsDelta ?? 0,
+            reason: input.reason,
+          },
+        });
+      }
+      return result;
+    },
+
+    listLoyaltyLedger: (options) => coreService.listLoyaltyLedger(options),
+
+    async redeemCustomerReward(input: RedeemCustomerRewardInput): Promise<CreateSaleResult> {
+      const { enforced, actor } = await guardMutation('pos.sell');
+      const result = await coreService.redeemCustomerReward(input);
+      if (enforced && actor) {
+        await authService.recordAuditLog({
+          actorUserId: actor.id,
+          actorUsername: actor.username,
+          actorRole: actor.role,
+          action: 'loyalty.reward_redeemed',
+          entityType: 'sale',
+          entityId: result.sale.id,
+          metadata: {
+            customerId: input.customerId,
+            productId: input.productId,
+            qtyMilli: input.qtyMilli ?? null,
+          },
+        });
+      }
+      return result;
+    },
 
     // -------------------------------------------------------------------------
     // Store Settings
