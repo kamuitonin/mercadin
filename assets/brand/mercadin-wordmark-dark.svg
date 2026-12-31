@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 120" width="600" height="120" role="img" aria-labelledby="title">
+  <title id="title">Mercadin wordmark (dark)</title>
+  <g id="wordmark" fill="#F6F5F1">
+    <!-- m -->
+    <path d="M8 104 V36 H88 A16 16 0 0 1 104 52 V104 H88 V52 H64 V104 H48 V52 H24 V104 Z"/>
+    <!-- e (3-bar smart shelf) -->
+    <rect x="122" y="36" width="60" height="16" rx="4"/>
+    <rect fill="#2DA894" x="122" y="62" width="60" height="16" rx="4"/>
+    <rect x="122" y="88" width="60" height="16" rx="4"/>
+    <!-- r -->
+    <path d="M200 104 V36 H246 V52 H216 V104 Z"/>
+    <!-- c -->
+    <path d="M320 52 H276 V88 H320 V104 H276 A16 16 0 0 1 260 88 V52 A16 16 0 0 1 276 36 H320 Z"/>
+    <!-- a -->
+    <path fill-rule="evenodd" d="M336 36 H382 A16 16 0 0 1 398 52 V104 H352 A16 16 0 0 1 336 88 V76 A16 16 0 0 1 352 60 H382 V52 H336 Z M352 74 V88 H382 V74 Z"/>
+    <!-- d -->
+    <path fill-rule="evenodd" d="M462 10 H478 V104 H432 A16 16 0 0 1 416 88 V52 A16 16 0 0 1 432 36 H462 Z M432 52 V88 H462 V52 Z"/>
+    <!-- i (amber pixel dot) -->
+    <rect fill="#F59E0B" x="496" y="10" width="16" height="16"/>
+    <rect x="496" y="36" width="16" height="68"/>
+    <!-- n -->
+    <path d="M530 104 V36 H576 A16 16 0 0 1 592 52 V104 H576 V52 H546 V104 Z"/>
+  </g>
+</svg>

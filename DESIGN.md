@@ -6,32 +6,43 @@ A disciplined, editorial, local-first POS design contract tailored for neighborh
 
 ## 1. Brand Identity & Logo
 
-The Mercadin mark pairs an architectural geometric **M** with a grounded **Counter / Ledger Bar** — representing both the neighborhood market (*mercadinho*) and the precision of a balanced cash ledger.
+The Mercadin mark pairs a **neighborhood storefront roof/awning**, an **architectural M**, and **dual stacked inventory bars** — blending the warmth of a corner market (*vendinha de bairro*) with the precision of modern local-first inventory software.
 
 ### Geometry & Construction
-- **Canvas:** `viewBox="0 0 256 256"`, integer coordinates snapped to an 8-unit grid.
-- **Angles & Primitives:** Strict 0° / 45° / 90° geometry using pure filled `<path>` and `<rect>` elements. Zero `<text>`, zero filters, zero gradients, zero strokes.
-- **Wordmark:** Custom geometric lowercase `mercadin` built entirely from outlined vector paths in `viewBox="0 0 944 256"`.
+- **Symbol Canvas:** `viewBox="0 0 256 256"`, exact 0° / 45° / 90° geometry using pure filled `<path>` and `<rect>` elements. Zero `<text>`, zero filters, zero gradients, zero strokes.
+  - **Awning / Roof:** `M48 16 H208 L240 48 V64 H16 V48 Z` (`#0F766E` light / `#2DA894` dark)
+  - **Architectural M:** `M32 80 H72 L128 136 L184 80 H224 V236 H192 V112 L128 176 L64 112 V236 H32 Z` (`#161614` light / `#F6F5F1` dark)
+  - **Stock Bars:** two stacked rectangles at `x="80" width="96" height="18"` (`y="190"` teal + `y="218"` amber `#B45309` light / `#F59E0B` dark)
+- **Wordmark (`mercadin`):** Custom geometric lowercase paths (`viewBox="0 0 600 120"`), featuring:
+  - **`e` (Smart Shelf):** 3 floating horizontal bars (Ink / Teal / Ink) reading as both the letter `e` and stocked shelves.
+  - **`i` (Amber Pixel):** Crisp square unit dot in Warm Amber (`#B45309` light / `#F59E0B` dark).
 
 ### Asset Inventory
 
 | File | Usage | Colors |
 | --- | --- | --- |
-| [`assets/brand/mercadin-symbol-light.svg`](assets/brand/mercadin-symbol-light.svg) | Symbol on light / Warm Paper backgrounds | `#161614` + `#0F766E` |
-| [`assets/brand/mercadin-symbol-dark.svg`](assets/brand/mercadin-symbol-dark.svg) | Symbol on dark / Charcoal backgrounds | `#F6F5F1` + `#2DA894` |
+| [`assets/brand/mercadin-symbol-light.svg`](assets/brand/mercadin-symbol-light.svg) | Symbol on light / Warm Paper backgrounds | `#161614`, `#0F766E`, `#B45309` |
+| [`assets/brand/mercadin-symbol-dark.svg`](assets/brand/mercadin-symbol-dark.svg) | Symbol on dark / Charcoal backgrounds | `#F6F5F1`, `#2DA894`, `#F59E0B` |
 | [`assets/brand/mercadin-symbol-mono.svg`](assets/brand/mercadin-symbol-mono.svg) | Monochrome UI usage (`currentColor`) | `currentColor` |
-| [`assets/brand/mercadin-icon-square.svg`](assets/brand/mercadin-icon-square.svg) | Square rounded app icon (`rx="48"`) | `#161614` tile, `#F6F5F1` + `#2DA894` |
-| [`assets/brand/mercadin-lockup-light.svg`](assets/brand/mercadin-lockup-light.svg) | Horizontal lockup on light surfaces | `#161614` + `#0F766E` |
-| [`assets/brand/mercadin-lockup-dark.svg`](assets/brand/mercadin-lockup-dark.svg) | Horizontal lockup on dark surfaces | `#F6F5F1` + `#2DA894` |
-| [`apps/pos/public/favicon.svg`](apps/pos/public/favicon.svg) | Primary browser SVG favicon | `#161614` tile, `#F6F5F1` + `#2DA894` |
-| [`apps/pos/public/favicon.ico`](apps/pos/public/favicon.ico) | Multi-size fallback favicon (16 / 32 / 48 px) | `#161614` tile, `#F6F5F1` + `#2DA894` |
+| [`assets/brand/mercadin-icon-square.svg`](assets/brand/mercadin-icon-square.svg) | Square rounded app icon (`rx="48"`) | `#161614` tile, `#F6F5F1`, `#2DA894`, `#F59E0B` |
+| [`assets/brand/mercadin-wordmark-light.svg`](assets/brand/mercadin-wordmark-light.svg) | Standalone wordmark on light surfaces | `#161614`, `#0F766E`, `#B45309` |
+| [`assets/brand/mercadin-wordmark-dark.svg`](assets/brand/mercadin-wordmark-dark.svg) | Standalone wordmark on dark surfaces | `#F6F5F1`, `#2DA894`, `#F59E0B` |
+| [`assets/brand/mercadin-lockup-light.svg`](assets/brand/mercadin-lockup-light.svg) | Horizontal lockup on light surfaces (`880×256`) | `#161614`, `#0F766E`, `#B45309` |
+| [`assets/brand/mercadin-lockup-dark.svg`](assets/brand/mercadin-lockup-dark.svg) | Horizontal lockup on dark surfaces (`880×256`) | `#F6F5F1`, `#2DA894`, `#F59E0B` |
+| [`assets/brand/mercadin-lockup-stacked-light.svg`](assets/brand/mercadin-lockup-stacked-light.svg) | Stacked vertical lockup on light surfaces (`640×420`) | `#161614`, `#0F766E`, `#B45309` |
+| [`assets/brand/mercadin-lockup-stacked-dark.svg`](assets/brand/mercadin-lockup-stacked-dark.svg) | Stacked vertical lockup on dark surfaces (`640×420`) | `#F6F5F1`, `#2DA894`, `#F59E0B` |
+| [`apps/pos/public/favicon.svg`](apps/pos/public/favicon.svg) | Primary browser SVG favicon | `#161614` tile, `#F6F5F1`, `#2DA894`, `#F59E0B` |
+| [`apps/pos/public/favicon.ico`](apps/pos/public/favicon.ico) | Multi-size fallback favicon (16 / 32 / 48 px) | `#161614` tile, `#F6F5F1`, `#2DA894`, `#F59E0B` |
+| [`apps/pos/public/apple-touch-icon.png`](apps/pos/public/apple-touch-icon.png) | iOS / Safari home-screen icon (`180×180`) | `#161614` tile, `#F6F5F1`, `#2DA894`, `#F59E0B` |
+| [`apps/pos/public/icon-192.png`](apps/pos/public/icon-192.png) | Web App Manifest / Android icon (`192×192`) | `#161614` tile, `#F6F5F1`, `#2DA894`, `#F59E0B` |
+| [`apps/pos/public/icon-512.png`](apps/pos/public/icon-512.png) | High-res Web App / PWA splash icon (`512×512`) | `#161614` tile, `#F6F5F1`, `#2DA894`, `#F59E0B` |
 
-> In the POS sidebar (`apps/pos/src/App.tsx`), when a store has not uploaded a custom logo (`logoDataUrl`), the inline Mercadin symbol renders with its ledger bar dynamically bound to `rgb(var(--brand-400))` so it harmonizes with all 6 theme presets and custom hex colors.
+> In the POS sidebar (`apps/pos/src/App.tsx`), when a store has not uploaded a custom logo (`logoDataUrl`), the inline Mercadin symbol binds its roof and top stock bar to `rgb(var(--brand-400))` so it harmonizes with all 6 theme presets and custom hex colors.
 
 ### Clear Space, Minimum Size & Misuse
-- **Clear space:** Maintain a minimum margin equal to **1× stem width** (`40/256 ≈ 16%` of the symbol height) on all four sides.
-- **Minimum sizes:** `16 × 16 px` for the square icon / favicon; `24 × 24 px` for the bare symbol; `96 px` width for the horizontal lockup.
-- **Approved backgrounds:** Light lockup/symbol on `#F6F5F1` or `#FFFFFF`; dark lockup/symbol on `#161614`, `#121210`, or `#0D0D0B`; mono variant on high-contrast solid surfaces.
+- **Clear space:** Maintain a minimum margin equal to **1× stem width** (`32/256 ≈ 12.5%` of the symbol height) on all four sides.
+- **Minimum sizes:** `16 × 16 px` for the square icon / favicon; `24 × 24 px` for the bare symbol; `110 px` width for the horizontal lockup; `120 px` width for the stacked lockup.
+- **Approved backgrounds:** Light assets on `#F6F5F1` or `#FFFFFF`; dark assets on `#161614`, `#121210`, or `#0D0D0B`; mono variant on high-contrast solid surfaces.
 - **Misuse:** Never distort proportions, rotate the mark, add drop shadows/glows/gradients, place the light symbol on low-contrast mid-tones, or retype the wordmark in a different font.
 
 ---

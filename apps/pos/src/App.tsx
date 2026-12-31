@@ -269,11 +269,13 @@ function AppShell({
               aria-hidden="true"
             >
               <svg viewBox="0 0 256 256" className="h-5 w-5" fill="none">
+                <path fill="rgb(var(--brand-400))" d="M48 16 H208 L240 48 V64 H16 V48 Z" />
                 <path
                   fill="#F6F5F1"
-                  d="M24 32 H64 L128 96 L192 32 H232 V224 H192 V88 L128 152 L64 88 V224 H24 Z"
+                  d="M32 80 H72 L128 136 L184 80 H224 V236 H192 V112 L128 176 L64 112 V236 H32 Z"
                 />
-                <rect fill="rgb(var(--brand-400))" x="96" y="184" width="64" height="40" />
+                <rect fill="rgb(var(--brand-400))" x="80" y="190" width="96" height="18" />
+                <rect fill="#F59E0B" x="80" y="218" width="96" height="18" />
               </svg>
             </div>
           )}

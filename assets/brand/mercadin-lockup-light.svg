@@ -1,26 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 944 256" width="944" height="256" role="img" aria-labelledby="title">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 256" width="880" height="256" role="img" aria-labelledby="title">
   <title id="title">Mercadin logo (light)</title>
-  <g id="symbol">
-    <path fill="#161614" d="M24 48 H56 L112 104 L168 48 H200 V208 H168 V96 L112 152 L56 96 V208 H24 Z"/>
-    <rect fill="#0F766E" x="80" y="176" width="64" height="32"/>
+  <g id="symbol" transform="translate(16 16) scale(0.875)">
+    <path fill="#0F766E" d="M48 16 H208 L240 48 V64 H16 V48 Z"/>
+    <path fill="#161614" d="M32 80 H72 L128 136 L184 80 H224 V236 H192 V112 L128 176 L64 112 V236 H32 Z"/>
+    <rect fill="#0F766E" x="80" y="190" width="96" height="18"/>
+    <rect fill="#B45309" x="80" y="218" width="96" height="18"/>
   </g>
-  <g id="wordmark" fill="#161614">
+  <g id="wordmark" transform="translate(260 68)" fill="#161614">
     <!-- m -->
-    <path d="M248 184 V104 H340 A20 20 0 0 1 360 124 V184 H340 V124 H314 V184 H294 V124 H268 V184 Z"/>
-    <!-- e -->
-    <path fill-rule="evenodd" d="M378 124 A20 20 0 0 1 398 104 H430 A20 20 0 0 1 450 124 V152 H398 V164 H450 V184 H398 A20 20 0 0 1 378 164 Z M398 124 V136 H430 V124 Z"/>
+    <path d="M8 104 V36 H88 A16 16 0 0 1 104 52 V104 H88 V52 H64 V104 H48 V52 H24 V104 Z"/>
+    <!-- e (3-bar smart shelf) -->
+    <rect x="122" y="36" width="60" height="16" rx="4"/>
+    <rect fill="#0F766E" x="122" y="62" width="60" height="16" rx="4"/>
+    <rect x="122" y="88" width="60" height="16" rx="4"/>
     <!-- r -->
-    <path d="M470 184 V104 H522 V124 H490 V184 Z"/>
+    <path d="M200 104 V36 H246 V52 H216 V104 Z"/>
     <!-- c -->
-    <path d="M538 124 A20 20 0 0 1 558 104 H606 V124 H558 V164 H606 V184 H558 A20 20 0 0 1 538 164 Z"/>
+    <path d="M320 52 H276 V88 H320 V104 H276 A16 16 0 0 1 260 88 V52 A16 16 0 0 1 276 36 H320 Z"/>
     <!-- a -->
-    <path fill-rule="evenodd" d="M624 104 H676 A20 20 0 0 1 696 124 V184 H644 A20 20 0 0 1 624 164 V152 A20 20 0 0 1 644 132 H676 V124 H624 Z M644 150 V166 H676 V150 Z"/>
+    <path fill-rule="evenodd" d="M336 36 H382 A16 16 0 0 1 398 52 V104 H352 A16 16 0 0 1 336 88 V76 A16 16 0 0 1 352 60 H382 V52 H336 Z M352 74 V88 H382 V74 Z"/>
     <!-- d -->
-    <path fill-rule="evenodd" d="M768 72 H788 V184 H736 A20 20 0 0 1 716 164 V124 A20 20 0 0 1 736 104 H768 Z M736 124 V164 H768 V124 Z"/>
-    <!-- i -->
-    <rect x="808" y="72" width="20" height="20"/>
-    <rect x="808" y="104" width="20" height="80"/>
+    <path fill-rule="evenodd" d="M462 10 H478 V104 H432 A16 16 0 0 1 416 88 V52 A16 16 0 0 1 432 36 H462 Z M432 52 V88 H462 V52 Z"/>
+    <!-- i (amber pixel dot) -->
+    <rect fill="#B45309" x="496" y="10" width="16" height="16"/>
+    <rect x="496" y="36" width="16" height="68"/>
     <!-- n -->
-    <path d="M848 184 V104 H900 A20 20 0 0 1 920 124 V184 H900 V124 H868 V184 Z"/>
+    <path d="M530 104 V36 H576 A16 16 0 0 1 592 52 V104 H576 V52 H546 V104 Z"/>
   </g>
 </svg>
