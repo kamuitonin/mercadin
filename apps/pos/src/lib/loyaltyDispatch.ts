@@ -1,16 +1,12 @@
-import type { Customer, DispatchConfig, LoyaltyConfig } from '@mercadin/core';
+import {
+  inferDefaultPhoneCountryCode,
+  normalizePhoneE164,
+  type Customer,
+  type DispatchConfig,
+  type LoyaltyConfig,
+} from '@mercadin/core';
 
 const WEBHOOK_TIMEOUT_MS = 15_000;
-
-const CURRENCY_COUNTRY_CODES: Record<string, string> = {
-  BRL: '55',
-  CAD: '1',
-  USD: '1',
-  EUR: '351',
-  GBP: '44',
-  ARS: '54',
-  PYG: '595',
-};
 
 export interface LoyaltyWhatsAppMessageParams {
   storeName: string;
@@ -52,51 +48,11 @@ export interface SendLoyaltyWebhookResult {
 }
 
 export function inferCountryCode(currencyCode: string, override?: string | null): string {
-  const cleanedOverride = (override ?? '').replace(/\D/g, '');
-  if (cleanedOverride.length > 0) {
-    return cleanedOverride;
-  }
-  const normalizedCurrency = (currencyCode ?? '').trim().toUpperCase();
-  return CURRENCY_COUNTRY_CODES[normalizedCurrency] ?? '';
+  return inferDefaultPhoneCountryCode(currencyCode, override);
 }
 
 export function formatWhatsAppPhone(rawPhone: string, countryCode: string): string {
-  const trimmed = (rawPhone ?? '').trim();
-  const digits = trimmed.replace(/\D/g, '');
-  if (!digits) return '';
-
-  // Explicit international format with '+' already includes country code
-  if (trimmed.startsWith('+')) {
-    return digits;
-  }
-
-  const cc = (countryCode ?? '').replace(/\D/g, '');
-  if (!cc) return digits;
-
-  if (cc === '55') {
-    // Brazil: local numbers have 10 or 11 digits (note: area code 55 exists!)
-    if (digits.startsWith('55') && digits.length >= 12) return digits;
-    if (digits.length === 10 || digits.length === 11) return `55${digits}`;
-    return digits;
-  }
-
-  if (cc === '1') {
-    // US / Canada: local numbers have 10 digits
-    if (digits.startsWith('1') && digits.length === 11) return digits;
-    if (digits.length === 10) return `1${digits}`;
-    return digits;
-  }
-
-  // Other country codes: if already prefixed with enough subscriber digits, keep as-is
-  if (digits.startsWith(cc) && digits.length >= cc.length + 8) {
-    return digits;
-  }
-
-  if (digits.length >= 6 && digits.length <= 10) {
-    return `${cc}${digits}`;
-  }
-
-  return digits;
+  return normalizePhoneE164(rawPhone, countryCode);
 }
 
 export function buildLoyaltyProgressBar(

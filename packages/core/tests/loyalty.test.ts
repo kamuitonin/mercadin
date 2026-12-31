@@ -141,8 +141,8 @@ describe('@mercadin/core v5 loyalty card & customers CRM', () => {
     const byPhone = await service.getCustomerByPhone('15551234567');
     expect(byPhone?.id).toBe(created.id);
 
-    // Duplicate normalized phone rejected
-    await expect(service.createCustomer({ phone: '1-555-123-4567' })).rejects.toThrow(
+    // Duplicate normalized phone rejected (explicit +1 under default BRL store)
+    await expect(service.createCustomer({ phone: '+1-555-123-4567' })).rejects.toThrow(
       /already exists/i,
     );
 
@@ -162,7 +162,7 @@ describe('@mercadin/core v5 loyalty card & customers CRM', () => {
     // Soft-delete frees the normalized phone for reuse
     await service.softDeleteCustomer(created.id);
     expect(await service.getCustomerById(created.id)).toBeNull();
-    const recreated = await service.createCustomer({ phone: '15551234567', name: 'Alice New' });
+    const recreated = await service.createCustomer({ phone: '+1 555-123-4567', name: 'Alice New' });
     expect(recreated.id).not.toBe(created.id);
     expect(recreated.name).toBe('Alice New');
   });
@@ -701,5 +701,63 @@ describe('@mercadin/core v5 loyalty card & customers CRM', () => {
     expect(merged.storeName).toBe('Legacy Shop');
     expect(merged.currencyCode).toBe('USD');
     expect(merged.loyaltyConfig).toEqual(DEFAULT_LOYALTY_CONFIG);
+  });
+
+  it('normalizes phones to E.164 using store currency default or explicit override', async () => {
+    // Default currency is BRL -> +55
+    const brLocal = await service.createCustomer({
+      phone: '(11) 99999-8888',
+      name: 'Maria BR',
+    });
+    expect(brLocal.phoneNormalized).toBe('5511999998888');
+
+    // Lookup matches local, E.164 digits, and formatted '+' variants
+    expect((await service.getCustomerByPhone('+55 11 99999-8888'))?.id).toBe(brLocal.id);
+    expect((await service.getCustomerByPhone('5511999998888'))?.id).toBe(brLocal.id);
+    expect((await service.getCustomerByPhone('11999998888'))?.id).toBe(brLocal.id);
+
+    // Duplicate with explicit +55 is rejected
+    await expect(
+      service.createCustomer({ phone: '+55 11 99999-8888', name: 'Dup' }),
+    ).rejects.toThrow(/already exists/i);
+
+    // Switch store currency to CAD -> +1
+    await service.updateStoreSettings({
+      currencyCode: 'CAD',
+      currencyLocale: 'en-CA',
+      loyaltyConfig: {
+        ...DEFAULT_LOYALTY_CONFIG,
+        defaultPhoneCountryCode: null,
+      },
+    });
+
+    const caLocal = await service.createCustomer({
+      phone: '(416) 555-0199',
+      name: 'Bob CA',
+    });
+    expect(caLocal.phoneNormalized).toBe('14165550199');
+    expect((await service.getCustomerByPhone('+1 416 555-0199'))?.id).toBe(caLocal.id);
+
+    // Explicit international number keeps its own country code under CAD default
+    const intlUnderCa = await service.createCustomer({
+      phone: '+55 11 98888-7777',
+      name: 'Lucas Intl',
+    });
+    expect(intlUnderCa.phoneNormalized).toBe('5511988887777');
+    expect((await service.getCustomerByPhone('+5511988887777'))?.id).toBe(intlUnderCa.id);
+
+    // Explicit defaultPhoneCountryCode override (Portugal +351)
+    await service.updateStoreSettings({
+      loyaltyConfig: {
+        ...DEFAULT_LOYALTY_CONFIG,
+        defaultPhoneCountryCode: '351',
+      },
+    });
+    const ptLocal = await service.createCustomer({
+      phone: '912 345 678',
+      name: 'Ana PT',
+    });
+    expect(ptLocal.phoneNormalized).toBe('351912345678');
+    expect((await service.getCustomerByPhone('+351 912 345 678'))?.id).toBe(ptLocal.id);
   });
 });

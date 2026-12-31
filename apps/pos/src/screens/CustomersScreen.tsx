@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   formatQtyMilli,
+  inferDefaultPhoneCountryCode,
   normalizePhone,
   type CashSession,
   type Customer,
@@ -27,9 +28,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { PhoneCountryInput } from '../components/PhoneCountryInput';
 import { useAuth } from '../lib/auth';
 import { buildLoyaltyWhatsAppUrl } from '../lib/loyaltyDispatch';
 import { formatDateTimeBR, parseBRLToCents } from '../lib/money';
+import {
+  composePhoneWithCountryCode,
+  splitPhoneWithCountryCode,
+} from '../lib/phoneCountries';
 import { useStoreSettings } from '../lib/settings';
 
 type CustomerFilter = 'all' | 'rewards' | 'birthday' | 'optin';
@@ -43,7 +49,8 @@ interface CustomersScreenProps {
 }
 
 interface CustomerFormState {
-  phone: string;
+  phoneCountryCode: string;
+  phoneLocal: string;
   name: string;
   email: string;
   birthday: string;
@@ -52,7 +59,8 @@ interface CustomerFormState {
 }
 
 const EMPTY_FORM: CustomerFormState = {
-  phone: '',
+  phoneCountryCode: '',
+  phoneLocal: '',
   name: '',
   email: '',
   birthday: '',
@@ -206,16 +214,23 @@ export function CustomersScreen({
     void loadProfile(selectedId);
   }, [selectedId, loadProfile]);
 
+  const defaultCountryCode = inferDefaultPhoneCountryCode(
+    settings.currencyCode,
+    settings.loyaltyConfig.defaultPhoneCountryCode,
+  );
+
   const openCreateModal = () => {
     setEditingCustomer(null);
-    setForm(EMPTY_FORM);
+    setForm({ ...EMPTY_FORM, phoneCountryCode: defaultCountryCode });
     setModalOpen(true);
   };
 
   const openEditModal = (customer: Customer) => {
     setEditingCustomer(customer);
+    const parsed = splitPhoneWithCountryCode(customer.phone, defaultCountryCode);
     setForm({
-      phone: customer.phone,
+      phoneCountryCode: parsed.countryCode,
+      phoneLocal: parsed.localNumber,
       name: customer.name ?? '',
       email: customer.email ?? '',
       birthday: customer.birthday ?? '',
@@ -228,15 +243,16 @@ export function CustomersScreen({
   const handleSaveCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManage) return;
-    if (normalizePhone(form.phone).length < 6) {
+    if (normalizePhone(form.phoneLocal).length < 6) {
       onNotify(t('loyalty.checkout.errorPhoneShort'), 'error');
       return;
     }
 
+    const fullPhone = composePhoneWithCountryCode(form.phoneCountryCode, form.phoneLocal);
     setSavingCustomer(true);
     try {
       const payload = {
-        phone: form.phone.trim(),
+        phone: fullPhone,
         name: form.name.trim() || null,
         email: form.email.trim() || null,
         birthday: form.birthday.trim() || null,
@@ -994,14 +1010,20 @@ export function CustomersScreen({
                 <label className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-stone-500 mb-1">
                   {t('customers.fieldPhone')}
                 </label>
-                <input
-                  type="tel"
+                <PhoneCountryInput
+                  countryCode={form.phoneCountryCode}
+                  onCountryCodeChange={(code) =>
+                    setForm((f) => ({ ...f, phoneCountryCode: code }))
+                  }
+                  localNumber={form.phoneLocal}
+                  onLocalNumberChange={(val) =>
+                    setForm((f) => ({ ...f, phoneLocal: val }))
+                  }
+                  defaultCountryCode={defaultCountryCode}
+                  language={language}
                   required
-                  value={form.phone}
-                  onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
-                  placeholder="+55 11 99999-9999"
-                  className="w-full rounded-md border border-[#E5E3DC] bg-white px-3 py-2 text-sm font-mono focus:border-brand-600 focus:outline-none"
-                  data-testid="customer-form-phone"
+                  selectTestId="customer-form-phone-country-select"
+                  inputTestId="customer-form-phone"
                 />
               </div>
 

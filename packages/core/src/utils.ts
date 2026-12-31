@@ -151,11 +151,84 @@ const HEX_TABLE: string[] = Array.from({ length: 256 }, (_, i) =>
   i.toString(16).padStart(2, '0'),
 );
 
+export const CURRENCY_COUNTRY_CODES: Record<string, string> = {
+  BRL: '55',
+  CAD: '1',
+  USD: '1',
+  EUR: '351',
+  GBP: '44',
+  ARS: '54',
+  PYG: '595',
+};
+
+/**
+ * Infers the default phone country calling code (digits only) from the store's currency code,
+ * or returns the cleaned explicit override when provided.
+ */
+export function inferDefaultPhoneCountryCode(
+  currencyCode: string,
+  override?: string | null,
+): string {
+  const cleanedOverride = (override ?? '').replace(/\D/g, '');
+  if (cleanedOverride.length > 0) {
+    return cleanedOverride;
+  }
+  const normalizedCurrency = (currencyCode ?? '').trim().toUpperCase();
+  return CURRENCY_COUNTRY_CODES[normalizedCurrency] ?? '';
+}
+
 /**
  * Normalizes a phone string by stripping all non-digit characters.
  */
 export function normalizePhone(raw: string): string {
   return raw.replace(/\D/g, '');
+}
+
+/**
+ * Normalizes a phone string to E.164 digits (without leading '+').
+ * - If the raw input starts with '+', strips non-digits verbatim (explicit country code).
+ * - Otherwise prepends `defaultCountryCode` when the digits appear to be a local number.
+ */
+export function normalizePhoneE164(
+  raw: string,
+  defaultCountryCode?: string | null,
+): string {
+  const trimmed = (raw ?? '').trim();
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return '';
+
+  // Explicit international format with '+' already includes country code
+  if (trimmed.startsWith('+')) {
+    return digits;
+  }
+
+  const cc = (defaultCountryCode ?? '').replace(/\D/g, '');
+  if (!cc) return digits;
+
+  if (cc === '55') {
+    // Brazil: local numbers have 10 or 11 digits (note: area code 55 exists!)
+    if (digits.startsWith('55') && digits.length >= 12) return digits;
+    if (digits.length === 10 || digits.length === 11) return `55${digits}`;
+    return digits;
+  }
+
+  if (cc === '1') {
+    // US / Canada: local numbers have 10 digits
+    if (digits.startsWith('1') && digits.length === 11) return digits;
+    if (digits.length === 10) return `1${digits}`;
+    return digits;
+  }
+
+  // Other country codes: if already prefixed with enough subscriber digits, keep as-is
+  if (digits.startsWith(cc) && digits.length >= cc.length + 8) {
+    return digits;
+  }
+
+  if (digits.length >= 6 && digits.length <= 10) {
+    return `${cc}${digits}`;
+  }
+
+  return digits;
 }
 
 /**

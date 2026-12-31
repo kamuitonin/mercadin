@@ -3,6 +3,7 @@ import {
   calculateLineTotalCents,
   formatQtyMilli,
   generateUuidV7,
+  inferDefaultPhoneCountryCode,
   normalizePhone,
   type Customer,
   type MercadinService,
@@ -13,12 +14,13 @@ import {
   CheckCircle2,
   Gift,
   MessageCircle,
-  Search,
   Sparkles,
   Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
+import { PhoneCountryInput } from './PhoneCountryInput';
+import { composePhoneWithCountryCode } from '../lib/phoneCountries';
 import { useStoreSettings } from '../lib/settings';
 
 export interface LoyaltyRewardSelection {
@@ -50,16 +52,22 @@ export function LoyaltyCheckoutPanel({
   rewardSelections,
   onChangeRewardSelections,
 }: LoyaltyCheckoutPanelProps) {
-  const { settings, formatMoney, t } = useStoreSettings();
+  const { settings, formatMoney, t, language } = useStoreSettings();
   const loyaltyConfig = settings.loyaltyConfig;
   const threshold = loyaltyConfig.spendThresholdCents;
+  const defaultCountryCode = inferDefaultPhoneCountryCode(
+    settings.currencyCode,
+    loyaltyConfig.defaultPhoneCountryCode,
+  );
 
+  const [searchCountryCode, setSearchCountryCode] = useState(defaultCountryCode);
   const [phoneQuery, setPhoneQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [lookupNotFound, setLookupNotFound] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
 
   // Quick registration form state
+  const [regCountryCode, setRegCountryCode] = useState(defaultCountryCode);
   const [regPhone, setRegPhone] = useState('');
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
@@ -67,6 +75,11 @@ export function LoyaltyCheckoutPanel({
   const [regOptIn, setRegOptIn] = useState(false);
   const [regSaving, setRegSaving] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSearchCountryCode(defaultCountryCode);
+    setRegCountryCode(defaultCountryCode);
+  }, [defaultCountryCode]);
 
   const lookupSeqRef = useRef(0);
   const lastAutoSearchedRef = useRef('');
@@ -92,9 +105,9 @@ export function LoyaltyCheckoutPanel({
   }, [rewardSelections]);
 
   const runLookup = useCallback(
-    async (rawPhone: string, isManual: boolean) => {
-      const digits = normalizePhone(rawPhone);
-      if (digits.length < 6) {
+    async (countryCode: string, rawLocalPhone: string, isManual: boolean) => {
+      const localDigits = normalizePhone(rawLocalPhone);
+      if (localDigits.length < 6) {
         if (isManual) {
           setLookupError(t('loyalty.checkout.errorPhoneShort'));
           setLookupNotFound(false);
@@ -102,13 +115,14 @@ export function LoyaltyCheckoutPanel({
         return;
       }
 
+      const composed = composePhoneWithCountryCode(countryCode, rawLocalPhone);
       const seq = ++lookupSeqRef.current;
       setSearching(true);
       setLookupError(null);
       setLookupNotFound(false);
 
       try {
-        const found = await service.getCustomerByPhone(rawPhone);
+        const found = await service.getCustomerByPhone(composed);
         if (seq !== lookupSeqRef.current) return;
         if (found) {
           onSelectCustomer(found);
@@ -117,7 +131,8 @@ export function LoyaltyCheckoutPanel({
           lastAutoSearchedRef.current = '';
         } else {
           setLookupNotFound(true);
-          setRegPhone(rawPhone.trim());
+          setRegCountryCode(countryCode);
+          setRegPhone(rawLocalPhone.trim());
           setRegError(null);
         }
       } catch (err) {
@@ -132,30 +147,36 @@ export function LoyaltyCheckoutPanel({
     [onSelectCustomer, service, t],
   );
 
-  // Debounced auto-lookup when >= 8 digits are typed
+  // Debounced auto-lookup when local digits >= 8 or full composed digits >= 10
   useEffect(() => {
     if (selectedCustomer) return;
-    const digits = normalizePhone(phoneQuery);
-    if (digits.length < 8) {
+    const localDigits = normalizePhone(phoneQuery);
+    const composedDigits = normalizePhone(
+      composePhoneWithCountryCode(searchCountryCode, phoneQuery),
+    );
+    if (localDigits.length < 8 && composedDigits.length < 10) {
       setLookupNotFound(false);
       lastAutoSearchedRef.current = '';
       return;
     }
-    if (digits === lastAutoSearchedRef.current) return;
+    const cacheKey = `${searchCountryCode}:${composedDigits}`;
+    if (cacheKey === lastAutoSearchedRef.current) return;
 
     const timer = window.setTimeout(() => {
-      lastAutoSearchedRef.current = digits;
-      void runLookup(phoneQuery, false);
+      lastAutoSearchedRef.current = cacheKey;
+      void runLookup(searchCountryCode, phoneQuery, false);
     }, 350);
 
     return () => window.clearTimeout(timer);
-  }, [phoneQuery, runLookup, selectedCustomer]);
+  }, [phoneQuery, runLookup, searchCountryCode, selectedCustomer]);
 
   const handleClearCustomer = () => {
     lookupSeqRef.current += 1;
     onSelectCustomer(null);
     onChangeRewardSelections([]);
     setPhoneQuery('');
+    setSearchCountryCode(defaultCountryCode);
+    setRegCountryCode(defaultCountryCode);
     setLookupNotFound(false);
     setLookupError(null);
     setRegError(null);
@@ -163,17 +184,18 @@ export function LoyaltyCheckoutPanel({
   };
 
   const handleQuickRegister = async () => {
-    const trimmedPhone = regPhone.trim();
-    if (normalizePhone(trimmedPhone).length < 6) {
+    const trimmedLocal = regPhone.trim();
+    if (normalizePhone(trimmedLocal).length < 6) {
       setRegError(t('loyalty.checkout.errorPhoneShort'));
       return;
     }
+    const fullPhone = composePhoneWithCountryCode(regCountryCode, trimmedLocal);
 
     setRegSaving(true);
     setRegError(null);
     try {
       const created = await service.createCustomer({
-        phone: trimmedPhone,
+        phone: fullPhone,
         name: regName.trim() || null,
         email: regEmail.trim() || null,
         birthday: regBirthday.trim() || null,
@@ -183,6 +205,7 @@ export function LoyaltyCheckoutPanel({
       setLookupNotFound(false);
       setPhoneQuery('');
       setRegPhone('');
+      setRegCountryCode(defaultCountryCode);
       setRegName('');
       setRegEmail('');
       setRegBirthday('');
@@ -316,31 +339,32 @@ export function LoyaltyCheckoutPanel({
       {!selectedCustomer && (
         <div className="space-y-2.5">
           <div className="flex gap-2">
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-stone-400" />
-              <input
-                type="tel"
-                value={phoneQuery}
-                onChange={(e) => {
-                  setPhoneQuery(e.target.value);
-                  setLookupError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    void runLookup(phoneQuery, true);
-                  }
-                }}
-                placeholder={t('loyalty.checkout.phonePlaceholder')}
-                className="w-full rounded-lg border border-stone-300 bg-white py-1.5 pl-8 pr-3 text-sm text-[#181816] placeholder:text-stone-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-200"
-                data-testid="loyalty-phone-input"
-              />
-            </div>
+            <PhoneCountryInput
+              countryCode={searchCountryCode}
+              onCountryCodeChange={setSearchCountryCode}
+              localNumber={phoneQuery}
+              onLocalNumberChange={(val) => {
+                setPhoneQuery(val);
+                setLookupError(null);
+              }}
+              defaultCountryCode={defaultCountryCode}
+              language={language}
+              size="sm"
+              className="flex-1 min-w-0"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void runLookup(searchCountryCode, phoneQuery, true);
+                }
+              }}
+              selectTestId="loyalty-phone-country-select"
+              inputTestId="loyalty-phone-input"
+            />
             <button
               type="button"
               disabled={searching}
-              onClick={() => void runLookup(phoneQuery, true)}
+              onClick={() => void runLookup(searchCountryCode, phoneQuery, true)}
               className="shrink-0 rounded-lg border border-[#E5E3DC] bg-[#F6F5F1] px-3 py-1.5 text-xs font-semibold text-stone-700 hover:border-stone-400 hover:bg-stone-100 disabled:opacity-50"
               data-testid="loyalty-search-btn"
             >
@@ -366,17 +390,22 @@ export function LoyaltyCheckoutPanel({
               </p>
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <input
-                  type="tel"
-                  value={regPhone}
-                  onChange={(e) => {
-                    setRegPhone(e.target.value);
-                    setRegError(null);
-                  }}
-                  placeholder={t('loyalty.checkout.phoneRequired')}
-                  className="rounded-md border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-[#181816] placeholder:text-stone-400 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
-                  data-testid="loyalty-reg-phone"
-                />
+                <div className="sm:col-span-2">
+                  <PhoneCountryInput
+                    countryCode={regCountryCode}
+                    onCountryCodeChange={setRegCountryCode}
+                    localNumber={regPhone}
+                    onLocalNumberChange={(val) => {
+                      setRegPhone(val);
+                      setRegError(null);
+                    }}
+                    defaultCountryCode={defaultCountryCode}
+                    language={language}
+                    size="sm"
+                    selectTestId="loyalty-reg-phone-country-select"
+                    inputTestId="loyalty-reg-phone"
+                  />
+                </div>
                 <input
                   type="text"
                   value={regName}

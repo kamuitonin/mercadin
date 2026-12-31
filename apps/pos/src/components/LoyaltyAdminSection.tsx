@@ -14,6 +14,7 @@ import {
   parseQtyToMilli,
 } from '../lib/money';
 import { inferCountryCode } from '../lib/loyaltyDispatch';
+import { PHONE_COUNTRY_OPTIONS } from '../lib/phoneCountries';
 import { useStoreSettings } from '../lib/settings';
 
 interface LoyaltyAdminSectionProps {
@@ -22,7 +23,7 @@ interface LoyaltyAdminSectionProps {
 }
 
 export function LoyaltyAdminSection({ products, onNotify }: LoyaltyAdminSectionProps) {
-  const { settings, updateSettings, t, currencySymbol } = useStoreSettings();
+  const { settings, updateSettings, t, currencySymbol, language } = useStoreSettings();
   const baseConfig: LoyaltyConfig = settings.loyaltyConfig ?? DEFAULT_LOYALTY_CONFIG;
 
   const [enabled, setEnabled] = useState(baseConfig.enabled);
@@ -84,6 +85,29 @@ export function LoyaltyAdminSection({ products, onNotify }: LoyaltyAdminSectionP
   }, [products, productSearch, addedProductIds]);
 
   const inferredCode = inferCountryCode(settings.currencyCode);
+  const isPresetCountryCode =
+    countryCodeInput.trim().length > 0 &&
+    PHONE_COUNTRY_OPTIONS.some((opt) => opt.code === countryCodeInput.replace(/\D/g, ''));
+  const selectValue =
+    countryCodeInput.trim().length === 0
+      ? '__auto__'
+      : isPresetCountryCode
+        ? countryCodeInput.replace(/\D/g, '')
+        : '__custom__';
+  const [customCountryMode, setCustomCountryMode] = useState(
+    baseConfig.defaultPhoneCountryCode != null &&
+      baseConfig.defaultPhoneCountryCode.trim().length > 0 &&
+      !PHONE_COUNTRY_OPTIONS.some(
+        (opt) => opt.code === baseConfig.defaultPhoneCountryCode?.replace(/\D/g, ''),
+      ),
+  );
+
+  useEffect(() => {
+    const clean = (settings.loyaltyConfig?.defaultPhoneCountryCode ?? '').replace(/\D/g, '');
+    setCustomCountryMode(
+      clean.length > 0 && !PHONE_COUNTRY_OPTIONS.some((opt) => opt.code === clean),
+    );
+  }, [settings.loyaltyConfig?.defaultPhoneCountryCode]);
 
   const handleAddReward = (product: Product) => {
     if (addedProductIds.has(product.id)) return;
@@ -251,17 +275,47 @@ export function LoyaltyAdminSection({ products, onNotify }: LoyaltyAdminSectionP
             <label className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-stone-500 mb-1.5">
               {t('loyalty.admin.countryCodeLabel')}
             </label>
-            <input
-              type="text"
-              inputMode="numeric"
-              value={countryCodeInput}
-              onChange={(e) => setCountryCodeInput(e.target.value)}
-              placeholder={t('loyalty.admin.countryCodePlaceholder', {
-                code: inferredCode || '55',
-              })}
-              className="w-full rounded-md border border-[#E5E3DC] bg-white px-3 py-2 text-sm font-mono tabular-nums focus:border-brand-600 focus:outline-none"
-              data-testid="admin-loyalty-country-code-input"
-            />
+            <select
+              value={customCountryMode ? '__custom__' : selectValue}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === '__auto__') {
+                  setCustomCountryMode(false);
+                  setCountryCodeInput('');
+                } else if (val === '__custom__') {
+                  setCustomCountryMode(true);
+                  if (isPresetCountryCode) setCountryCodeInput('');
+                } else {
+                  setCustomCountryMode(false);
+                  setCountryCodeInput(val);
+                }
+              }}
+              className="w-full rounded-md border border-[#E5E3DC] bg-white px-3 py-2 text-sm text-[#181816] focus:border-brand-600 focus:outline-none"
+              data-testid="admin-loyalty-country-code-select"
+            >
+              <option value="__auto__">
+                {t('loyalty.admin.countryCodeAuto', { code: inferredCode || '55' })}
+              </option>
+              {PHONE_COUNTRY_OPTIONS.map((opt) => (
+                <option key={opt.code} value={opt.code}>
+                  {opt.iso} (+{opt.code}) — {language === 'en' ? opt.labelEn : opt.labelPt}
+                </option>
+              ))}
+              <option value="__custom__">{t('loyalty.admin.countryCodeCustom')}</option>
+            </select>
+            {customCountryMode && (
+              <input
+                type="text"
+                inputMode="numeric"
+                value={countryCodeInput}
+                onChange={(e) => setCountryCodeInput(e.target.value.replace(/[^\d+]/g, ''))}
+                placeholder={t('loyalty.admin.countryCodePlaceholder', {
+                  code: inferredCode || '55',
+                })}
+                className="mt-2 w-full rounded-md border border-[#E5E3DC] bg-white px-3 py-2 text-sm font-mono tabular-nums focus:border-brand-600 focus:outline-none"
+                data-testid="admin-loyalty-country-code-input"
+              />
+            )}
             <p className="mt-1 text-xs text-stone-500">{t('loyalty.admin.countryCodeHint')}</p>
           </div>
         </div>

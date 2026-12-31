@@ -65,7 +65,9 @@ import {
   calculateWeightedAverageCostCents,
   convertPackageToMilli,
   generateUuidV7,
+  inferDefaultPhoneCountryCode,
   normalizePhone,
+  normalizePhoneE164,
 } from './utils.js';
 
 // Internal SQLite row types (snake_case)
@@ -551,9 +553,12 @@ function normalizeLoyaltyConfig(raw: Partial<LoyaltyConfig> | null | undefined):
 
 const MS_PER_DAY = 86_400_000;
 
-function normalizeAndValidatePhone(raw: string): { phone: string; phoneNormalized: string } {
+function normalizeAndValidatePhone(
+  raw: string,
+  defaultCountryCode?: string | null,
+): { phone: string; phoneNormalized: string } {
   const phone = typeof raw === 'string' ? raw.trim() : '';
-  const phoneNormalized = normalizePhone(phone);
+  const phoneNormalized = normalizePhoneE164(phone, defaultCountryCode);
   if (phoneNormalized.length < 6) {
     throw new Error('Phone number must contain at least 6 digits');
   }
@@ -2965,7 +2970,6 @@ export function createMercadinService(db: DbAdapter): MercadinService {
     // Customers & Loyalty
     // -------------------------------------------------------------------------
     async createCustomer(input: CreateCustomerInput): Promise<Customer> {
-      const { phone, phoneNormalized } = normalizeAndValidatePhone(input.phone);
       const name = normalizeOptionalText(input.name);
       const email = normalizeOptionalText(input.email);
       const birthday = normalizeAndValidateBirthday(input.birthday);
@@ -2973,6 +2977,13 @@ export function createMercadinService(db: DbAdapter): MercadinService {
       const whatsappOptIn = Boolean(input.whatsappOptIn);
 
       return db.transaction(async (tx) => {
+        const settings = await readStoreSettings(tx);
+        const defaultCc = inferDefaultPhoneCountryCode(
+          settings.currencyCode,
+          settings.loyaltyConfig.defaultPhoneCountryCode,
+        );
+        const { phone, phoneNormalized } = normalizeAndValidatePhone(input.phone, defaultCc);
+
         const existing = await tx.queryOne<{ id: string }>(
           'SELECT id FROM customers WHERE phone_normalized = ? AND deleted_at IS NULL LIMIT 1',
           [phoneNormalized],
@@ -3025,7 +3036,12 @@ export function createMercadinService(db: DbAdapter): MercadinService {
         let phone = existing.phone;
         let phoneNormalized = existing.phone_normalized;
         if (input.phone !== undefined) {
-          const parsed = normalizeAndValidatePhone(input.phone);
+          const settings = await readStoreSettings(tx);
+          const defaultCc = inferDefaultPhoneCountryCode(
+            settings.currencyCode,
+            settings.loyaltyConfig.defaultPhoneCountryCode,
+          );
+          const parsed = normalizeAndValidatePhone(input.phone, defaultCc);
           phone = parsed.phone;
           phoneNormalized = parsed.phoneNormalized;
           if (phoneNormalized !== existing.phone_normalized) {
@@ -3124,16 +3140,22 @@ export function createMercadinService(db: DbAdapter): MercadinService {
     },
 
     async getCustomerByPhone(phone: string): Promise<Customer | null> {
-      const normalized = normalizePhone(phone);
-      if (!normalized) return null;
+      const rawDigits = normalizePhone(phone);
+      if (!rawDigits) return null;
+
+      const settings = await readStoreSettings(db);
+      const defaultCc = inferDefaultPhoneCountryCode(
+        settings.currencyCode,
+        settings.loyaltyConfig.defaultPhoneCountryCode,
+      );
+      const e164 = normalizePhoneE164(phone, defaultCc);
 
       const row = await db.queryOne<CustomerRow>(
-        'SELECT * FROM customers WHERE phone_normalized = ? AND deleted_at IS NULL LIMIT 1',
-        [normalized],
+        'SELECT * FROM customers WHERE phone_normalized IN (?, ?) AND deleted_at IS NULL LIMIT 1',
+        [e164, rawDigits],
       );
       if (!row) return null;
 
-      const settings = await readStoreSettings(db);
       const now = new Date().toISOString();
       if (!shouldExpireLoyalty(row, settings.loyaltyConfig, now)) {
         return mapCustomer(row);
