@@ -2,6 +2,7 @@
   "name": "@mercadin/core",
   "version": "0.1.0",
   "private": true,
+  "description": "Mercadin pure domain logic, SQLite schema, migrations, and DB adapters",
   "type": "module",
   "license": "Apache-2.0",
   "exports": {

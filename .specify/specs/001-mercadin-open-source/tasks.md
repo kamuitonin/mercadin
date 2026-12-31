@@ -40,10 +40,10 @@
 - [x] T027 Configurar GitHub Actions CI/CD em `.github/workflows/`
 
 ## Fase 5 — Preparação para Lançamento Open Source
-- [ ] T028 Manter `LICENSE` (Apache-2.0) e revisar metadados em `package.json`
-- [ ] T029 Atualizar `README.md` (logo, catálogo de features, quickstart local em 2 comandos, links)
-- [ ] T030 Criar `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `.github/ISSUE_TEMPLATE/` e `.github/PULL_REQUEST_TEMPLATE.md`
-- [ ] T031 Criar guias genéricos em `docs/deploy/` (Docker, Google Cloud Run, VPS/Fly/Railway)
+- [x] T028 Manter `LICENSE` (Apache-2.0) e revisar metadados em `package.json`
+- [x] T029 Atualizar `README.md` (logo, catálogo de features, quickstart local em 2 comandos, links)
+- [x] T030 Criar `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `.github/ISSUE_TEMPLATE/` e `.github/PULL_REQUEST_TEMPLATE.md`
+- [x] T031 Criar guias genéricos em `docs/deploy/` (Docker, Google Cloud Run, VPS/Fly/Railway)
 - [ ] T032 Solicitar confirmação explícita antes de alterar visibilidade pública do repositório
 
 ## Fase 7 — IA de Baixo Custo, Feature Requests e Triagem Autônoma (MCP)

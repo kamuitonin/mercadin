@@ -4,6 +4,27 @@
   "version": "0.1.0",
   "description": "Mercadin — local-first open-source POS and inventory manager for neighborhood grocery stores",
   "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kamuitonin/mercadin.git"
+  },
+  "homepage": "https://github.com/kamuitonin/mercadin#readme",
+  "bugs": {
+    "url": "https://github.com/kamuitonin/mercadin/issues"
+  },
+  "keywords": [
+    "pos",
+    "pdv",
+    "inventory",
+    "local-first",
+    "sqlite",
+    "vue",
+    "open-source",
+    "grocery"
+  ],
   "packageManager": "pnpm@12.29.0",
   "scripts": {
     "typecheck": "pnpm -r typecheck",

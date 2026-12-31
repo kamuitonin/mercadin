@@ -2,6 +2,8 @@
   "name": "@mercadin/pos",
   "version": "0.1.0",
   "private": true,
+  "description": "Mercadin Vue 3 POS and inventory web application",
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

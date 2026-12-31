@@ -1,0 +1,62 @@
+name: Reporte de Bug
+description: Relate um erro ou comportamento inesperado no Mercadin.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado por reportar um problema! Por favor, **não inclua** chaves, tokens, senhas ou dados reais de clientes.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Resumo do problema
+      description: Descreva de forma objetiva o que aconteceu.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Modo de execução
+      options:
+        - Local-first no navegador (pnpm dev / build estático)
+        - Backend HTTP opcional (apps/api)
+        - Docker / Docker Compose
+        - Cloud (Cloud Run / Fly.io / Railway / VPS)
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Passos para reproduzir
+      placeholder: |
+        1. Acesse ...
+        2. Clique em ...
+        3. Veja o erro ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Comportamento esperado vs. atual
+      description: O que você esperava que acontecesse e o que de fato ocorreu?
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: Ambiente
+      description: Versão/commit, sistema operacional, navegador e versão do Node.js.
+      placeholder: "Ex.: Chrome 131, Windows 11, Node v22"
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs ou capturas de tela
+      description: Cole logs relevantes (remova qualquer informação sensível).
+      render: shell

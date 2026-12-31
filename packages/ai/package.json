@@ -2,6 +2,8 @@
   "name": "@mercadin/ai",
   "version": "0.1.0",
   "private": true,
+  "description": "Mercadin isolated AI draft assistant (Gemini BYOK, Ollama, fuzzy matcher)",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",

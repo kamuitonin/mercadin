@@ -1,0 +1,54 @@
+name: Sugestão de Feature
+description: Proponha uma melhoria ou nova funcionalidade para o Mercadin.
+title: "[Feature]: "
+labels: ["feature-request", "triage:pending"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado por sugerir uma melhoria para o **Mercadin**! Novas sugestões recebem o rótulo `triage:pending` para avaliação dos mantenedores.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema ou necessidade
+      description: Qual dificuldade do dia a dia de um mercadinho/usuário essa ideia resolve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Solução proposta
+      description: Descreva como você imagina o comportamento desejado.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: domain
+    attributes:
+      label: Área principal
+      options:
+        - Frente de Caixa (PDV)
+        - Produtos e Estoque / Ledger / WAC
+        - Sessão de Caixa e Resumo Diário
+        - Clientes e Fidelidade (CRM)
+        - Controle de Acesso, RBAC e Auditoria
+        - IA (Human-in-the-Loop)
+        - Backend HTTP (apps/api) / Snapshots
+        - Design System, Tema e Acessibilidade
+        - Documentação / Open Source / Deploy
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativas consideradas
+      description: Existe alguma solução alternativa que você já tentou ou avaliou?
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Contexto adicional
+      description: Links, referências ou detalhes extras (sem dados reais de clientes).
