@@ -24,12 +24,13 @@ Thumbs.db
 npm-debug.log*
 pnpm-debug.log*
 
-# Local SQLite files
+# Local SQLite files & runtime data
 *.sqlite
 *.sqlite3
 *.db
 *.db-wal
 *.db-shm
+data/
 
 # Copied WASM runtime artifact (generated at build/dev time)
 apps/pos/public/sql-wasm.wasm

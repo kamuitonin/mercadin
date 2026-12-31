@@ -1,0 +1,30 @@
+# Dependencies & local state
+node_modules/
+.pnpm-store/
+.git/
+data/
+.agents/
+.cloudflare/
+
+# Build & test artifacts
+dist/
+dist-standalone/
+playwright-report/
+test-results/
+blob-report/
+coverage/
+*.tsbuildinfo
+
+# Local env & secrets
+.env
+.env.*
+!.env.example
+
+# Local databases & media
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.mp4
+mercadin.html

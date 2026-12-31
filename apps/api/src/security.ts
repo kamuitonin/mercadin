@@ -1,0 +1,213 @@
+import crypto from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+
+export class HttpError extends Error {
+  readonly statusCode: number;
+
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'HttpError';
+    this.statusCode = statusCode;
+  }
+}
+
+export function applySecurityHeaders(res: ServerResponse, isHtml: boolean): void {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+
+  if (isHtml) {
+    res.setHeader(
+      'Content-Security-Policy',
+      [
+        "default-src 'self'",
+        "base-uri 'self'",
+        "frame-ancestors 'none'",
+        "object-src 'none'",
+        "script-src 'self' 'wasm-unsafe-eval'",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' https://fonts.gstatic.com data:",
+        "img-src 'self' data: blob: https:",
+        "connect-src 'self' https: http://127.0.0.1:* http://localhost:*",
+      ].join('; '),
+    );
+  } else {
+    res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+  }
+}
+
+/**
+ * Handles strict allowlist CORS. Returns true if the request was an OPTIONS preflight
+ * that has already been answered and should stop processing.
+ */
+export function handleCors(
+  req: IncomingMessage,
+  res: ServerResponse,
+  allowedOrigins: string[],
+): boolean {
+  const origin = req.headers.origin;
+  const allowSet = new Set(allowedOrigins);
+
+  if (typeof origin === 'string' && origin.length > 0 && allowSet.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Request-Id');
+    res.setHeader('Access-Control-Max-Age', '600');
+  }
+
+  if (req.method === 'OPTIONS') {
+    res.statusCode = 204;
+    res.end();
+    return true;
+  }
+
+  return false;
+}
+
+export interface RateLimitResult {
+  allowed: boolean;
+  limit: number;
+  remaining: number;
+  resetAtMs: number;
+}
+
+interface Bucket {
+  count: number;
+  resetAtMs: number;
+}
+
+export class RateLimiter {
+  private readonly windowMs: number;
+  private readonly max: number;
+  private readonly buckets = new Map<string, Bucket>();
+  private lastCleanupAtMs = Date.now();
+
+  constructor(windowMs: number, max: number) {
+    this.windowMs = windowMs;
+    this.max = max;
+  }
+
+  check(key: string, nowMs = Date.now()): RateLimitResult {
+    // Periodic cleanup prevents unbounded memory growth under many distinct IPs.
+    if (nowMs - this.lastCleanupAtMs >= this.windowMs) {
+      for (const [entryKey, bucket] of this.buckets) {
+        if (bucket.resetAtMs <= nowMs) {
+          this.buckets.delete(entryKey);
+        }
+      }
+      this.lastCleanupAtMs = nowMs;
+    }
+
+    const existing = this.buckets.get(key);
+    if (!existing || existing.resetAtMs <= nowMs) {
+      const resetAtMs = nowMs + this.windowMs;
+      this.buckets.set(key, { count: 1, resetAtMs });
+      return {
+        allowed: true,
+        limit: this.max,
+        remaining: Math.max(0, this.max - 1),
+        resetAtMs,
+      };
+    }
+
+    existing.count += 1;
+    const remaining = Math.max(0, this.max - existing.count);
+    return {
+      allowed: existing.count <= this.max,
+      limit: this.max,
+      remaining,
+      resetAtMs: existing.resetAtMs,
+    };
+  }
+}
+
+export function getClientIp(req: IncomingMessage, trustProxy: boolean): string {
+  if (trustProxy) {
+    const forwarded = req.headers['x-forwarded-for'];
+    const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+      const first = raw.split(',')[0]?.trim();
+      if (first) return first;
+    }
+  }
+  return req.socket.remoteAddress ?? 'unknown';
+}
+
+export async function readJsonBody(
+  req: IncomingMessage,
+  maxBytes = 1_048_576,
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
+    req.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        req.pause();
+        fail(new HttpError(413, 'Request body too large'));
+        return;
+      }
+      chunks.push(buf);
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      if (totalBytes === 0) {
+        resolve({});
+        return;
+      }
+      try {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve(JSON.parse(text));
+      } catch {
+        reject(new HttpError(400, 'Invalid JSON body'));
+      }
+    });
+
+    req.on('error', (err) => {
+      fail(new HttpError(400, `Failed to read request body: ${err.message}`));
+    });
+  });
+}
+
+function sha256(value: string): Buffer {
+  return crypto.createHash('sha256').update(value, 'utf8').digest();
+}
+
+export function verifyBearerToken(
+  authHeader: string | string[] | undefined,
+  expectedToken: string,
+): boolean {
+  if (!expectedToken) return false;
+  const raw = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+  if (typeof raw !== 'string') return false;
+  const match = raw.match(/^Bearer\s+(.+)$/i);
+  if (!match) return false;
+  const provided = match[1].trim();
+  if (!provided) return false;
+  // Hash both sides so timingSafeEqual always receives equal-length buffers.
+  return crypto.timingSafeEqual(sha256(provided), sha256(expectedToken));
+}
+
+export function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}

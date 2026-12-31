@@ -33,11 +33,11 @@
 - [x] T022 Passar 100% da suíte Playwright E2E, Vitest, `typecheck` e `build` no Vue 3 antes do cutover
 
 ## Fase 4 — Qualidade, Segurança, Backend Agnóstico e CI/CD
-- [ ] T023 Criar `.env.example` completo e documentado (zero segredos reais)
-- [ ] T024 Estruturar `apps/api` opcional (SQLite local por padrão, `/health`, logs estruturados, interface plugável `SnapshotStorage`)
-- [ ] T025 Auditar segurança (headers, `zod`, sanitização CSV/HTML, CORS, rate limiting) e secret scan
-- [ ] T026 Criar `Dockerfile` genérico (agnóstico de provedor de nuvem)
-- [ ] T027 Configurar GitHub Actions CI/CD em `.github/workflows/`
+- [x] T023 Criar `.env.example` completo e documentado (zero segredos reais)
+- [x] T024 Estruturar `apps/api` opcional (SQLite local por padrão, `/health`, logs estruturados, interface plugável `SnapshotStorage`)
+- [x] T025 Auditar segurança (headers, `zod`, sanitização CSV/HTML, CORS, rate limiting) e secret scan
+- [x] T026 Criar `Dockerfile` genérico (agnóstico de provedor de nuvem)
+- [x] T027 Configurar GitHub Actions CI/CD em `.github/workflows/`
 
 ## Fase 5 — Preparação para Lançamento Open Source
 - [ ] T028 Manter `LICENSE` (Apache-2.0) e revisar metadados em `package.json`
