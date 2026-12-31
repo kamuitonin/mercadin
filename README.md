@@ -17,6 +17,9 @@
   <img alt="SQLite" src="https://img.shields.io/badge/database-SQLite-161614.svg" />
 </p>
 
+> **Dono(a) de mercadinho e não é da área de tecnologia?**
+> Comece pelo guia passo a passo sem termos técnicos (com texto pronto para pedir à IA instalar para você): **[COMECE-AQUI.md](COMECE-AQUI.md)**
+
 ---
 
 ## Quickstart Local (2 comandos, sem conta em nuvem)
@@ -95,6 +98,7 @@ mercadin/
 ├── .env.example                # Referência de variáveis de ambiente (sem segredos)
 ├── Dockerfile                  # Build multi-stage agnóstico de provedor
 ├── DESIGN.md                   # Contrato visual e tokens semânticos
+├── COMECE-AQUI.md              # Guia simples para donos de mercadinho (com prompt para IA)
 ├── CONTRIBUTING.md
 ├── CODE_OF_CONDUCT.md
 ├── SECURITY.md
@@ -141,6 +145,7 @@ Variáveis de ambiente documentadas em [`.env.example`](.env.example).
 
 ## Comunidade e Contribuição
 
+- [COMECE-AQUI.md](COMECE-AQUI.md) — Guia simples para quem não é técnico (com prompt assistido por IA)
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Como configurar o ambiente, padrões e fluxo de PR
 - [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — Código de Conduta da comunidade
 - [SECURITY.md](SECURITY.md) — Política de segurança e reporte privado de vulnerabilidades
