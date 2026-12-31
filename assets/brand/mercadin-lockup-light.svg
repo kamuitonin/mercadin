@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 944 256" width="944" height="256" role="img" aria-labelledby="title">
+  <title id="title">Mercadin logo (light)</title>
+  <g id="symbol">
+    <path fill="#161614" d="M24 48 H56 L112 104 L168 48 H200 V208 H168 V96 L112 152 L56 96 V208 H24 Z"/>
+    <rect fill="#0F766E" x="80" y="176" width="64" height="32"/>
+  </g>
+  <g id="wordmark" fill="#161614">
+    <!-- m -->
+    <path d="M248 184 V104 H340 A20 20 0 0 1 360 124 V184 H340 V124 H314 V184 H294 V124 H268 V184 Z"/>
+    <!-- e -->
+    <path fill-rule="evenodd" d="M378 124 A20 20 0 0 1 398 104 H430 A20 20 0 0 1 450 124 V152 H398 V164 H450 V184 H398 A20 20 0 0 1 378 164 Z M398 124 V136 H430 V124 Z"/>
+    <!-- r -->
+    <path d="M470 184 V104 H522 V124 H490 V184 Z"/>
+    <!-- c -->
+    <path d="M538 124 A20 20 0 0 1 558 104 H606 V124 H558 V164 H606 V184 H558 A20 20 0 0 1 538 164 Z"/>
+    <!-- a -->
+    <path fill-rule="evenodd" d="M624 104 H676 A20 20 0 0 1 696 124 V184 H644 A20 20 0 0 1 624 164 V152 A20 20 0 0 1 644 132 H676 V124 H624 Z M644 150 V166 H676 V150 Z"/>
+    <!-- d -->
+    <path fill-rule="evenodd" d="M768 72 H788 V184 H736 A20 20 0 0 1 716 164 V124 A20 20 0 0 1 736 104 H768 Z M736 124 V164 H768 V124 Z"/>
+    <!-- i -->
+    <rect x="808" y="72" width="20" height="20"/>
+    <rect x="808" y="104" width="20" height="80"/>
+    <!-- n -->
+    <path d="M848 184 V104 H900 A20 20 0 0 1 920 124 V184 H900 V124 H868 V184 Z"/>
+  </g>
+</svg>

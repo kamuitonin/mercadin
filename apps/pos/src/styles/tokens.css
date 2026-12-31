@@ -1,0 +1,184 @@
+/*
+ * Mercadin Semantic Design Tokens
+ * Light mode ("Warm Paper") is the default.
+ * Dark mode ("Warm Charcoal") is opt-in via [data-theme="dark"] or [data-theme="system"].
+ * All dynamic brand presets update --brand-50..--brand-900 (RGB channels) and data-brand.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Default brand scale — Forest (emerald preset), RGB channels for Tailwind alpha */
+  --brand-50: 240 250 248;
+  --brand-100: 204 240 233;
+  --brand-200: 153 221 208;
+  --brand-300: 94 196 177;
+  --brand-400: 45 168 148;
+  --brand-500: 15 140 122;
+  --brand-600: 15 118 110;
+  --brand-700: 17 94 89;
+  --brand-800: 19 78 74;
+  --brand-900: 15 61 58;
+
+  /* Surfaces (Light — Warm Paper) */
+  --surface-canvas: #F6F5F1;
+  --surface-card: #FFFFFF;
+  --surface-subtle: #EFECE6;
+  --surface-sidebar: #161614;
+  --surface-toast: #161614;
+
+  /* Text (WCAG AA verified) */
+  --text-primary: #181816;
+  --text-secondary: #57534E;
+  --text-muted: #6B665F;
+  --text-inverse: #F6F5F1;
+  --text-inverse-muted: #A8A29E;
+
+  /* Borders & Dividers */
+  --border-hairline: #E5E3DC;
+  --border-strong: #D6D3C9;
+  --border-receipt: #D1CEC4;
+  --border-sidebar: rgba(255, 255, 255, 0.08);
+
+  /* Brand Semantic Aliases */
+  --brand-accent: rgb(var(--brand-600));
+  --brand-accent-hover: rgb(var(--brand-700));
+  --brand-accent-soft: rgb(var(--brand-50));
+  --brand-accent-text: rgb(var(--brand-700));
+  --brand-accent-border: rgb(var(--brand-200));
+  --brand-on-accent: #FFFFFF;
+
+  /* Semantic Status (Light) */
+  --status-success-fg: #047857;
+  --status-success-bg: #ECFDF5;
+  --status-success-border: #A7F3D0;
+
+  --status-warning-fg: #B45309;
+  --status-warning-bg: #FFFBEB;
+  --status-warning-border: #FDE68A;
+
+  --status-danger-fg: #BE123C;
+  --status-danger-bg: #FFF1F2;
+  --status-danger-border: #FECDD3;
+
+  --status-info-fg: #0369A1;
+  --status-info-bg: #F0F9FF;
+  --status-info-border: #BAE6FD;
+
+  /* Typography */
+  --font-sans: 'DM Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Disciplined Geometry */
+  --radius-surface: 8px;
+  --radius-control: 6px;
+  --radius-chip: 4px;
+}
+
+/* Amber preset safeguard: #D97706 (600) has only 3.19:1 against white; #B45309 (700) achieves 5.02:1 */
+:root[data-brand='amber'] {
+  --brand-accent: rgb(var(--brand-700));
+  --brand-accent-hover: rgb(var(--brand-800));
+  --brand-accent-text: rgb(var(--brand-800));
+}
+
+/* Optional Dark Mode — Warm Charcoal (compatible with all 6 brand-* presets + custom hex) */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --surface-canvas: #121210;
+  --surface-card: #1A1A17;
+  --surface-subtle: #23231F;
+  --surface-sidebar: #0D0D0B;
+  --surface-toast: #262622;
+
+  --text-primary: #F3F2EE;
+  --text-secondary: #B5B2A8;
+  --text-muted: #8C897F;
+  --text-inverse: #161614;
+  --text-inverse-muted: #78716C;
+
+  --border-hairline: #2C2C27;
+  --border-strong: #3D3D36;
+  --border-receipt: #3A3A34;
+  --border-sidebar: rgba(255, 255, 255, 0.08);
+
+  --brand-accent: rgb(var(--brand-600));
+  --brand-accent-hover: rgb(var(--brand-500));
+  --brand-accent-soft: rgb(var(--brand-400) / 0.14);
+  --brand-accent-text: rgb(var(--brand-400));
+  --brand-accent-border: rgb(var(--brand-400) / 0.30);
+  --brand-on-accent: #FFFFFF;
+
+  --status-success-fg: #34D399;
+  --status-success-bg: rgba(52, 211, 153, 0.14);
+  --status-success-border: rgba(52, 211, 153, 0.30);
+
+  --status-warning-fg: #FBBF24;
+  --status-warning-bg: rgba(251, 191, 36, 0.14);
+  --status-warning-border: rgba(251, 191, 36, 0.30);
+
+  --status-danger-fg: #FB7185;
+  --status-danger-bg: rgba(251, 113, 133, 0.14);
+  --status-danger-border: rgba(251, 113, 133, 0.30);
+
+  --status-info-fg: #38BDF8;
+  --status-info-bg: rgba(56, 189, 248, 0.14);
+  --status-info-border: rgba(56, 189, 248, 0.30);
+}
+
+:root[data-theme='dark'][data-brand='amber'] {
+  --brand-accent: rgb(var(--brand-700));
+  --brand-accent-hover: rgb(var(--brand-600));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='system'] {
+    color-scheme: dark;
+
+    --surface-canvas: #121210;
+    --surface-card: #1A1A17;
+    --surface-subtle: #23231F;
+    --surface-sidebar: #0D0D0B;
+    --surface-toast: #262622;
+
+    --text-primary: #F3F2EE;
+    --text-secondary: #B5B2A8;
+    --text-muted: #8C897F;
+    --text-inverse: #161614;
+    --text-inverse-muted: #78716C;
+
+    --border-hairline: #2C2C27;
+    --border-strong: #3D3D36;
+    --border-receipt: #3A3A34;
+    --border-sidebar: rgba(255, 255, 255, 0.08);
+
+    --brand-accent: rgb(var(--brand-600));
+    --brand-accent-hover: rgb(var(--brand-500));
+    --brand-accent-soft: rgb(var(--brand-400) / 0.14);
+    --brand-accent-text: rgb(var(--brand-400));
+    --brand-accent-border: rgb(var(--brand-400) / 0.30);
+    --brand-on-accent: #FFFFFF;
+
+    --status-success-fg: #34D399;
+    --status-success-bg: rgba(52, 211, 153, 0.14);
+    --status-success-border: rgba(52, 211, 153, 0.30);
+
+    --status-warning-fg: #FBBF24;
+    --status-warning-bg: rgba(251, 191, 36, 0.14);
+    --status-warning-border: rgba(251, 191, 36, 0.30);
+
+    --status-danger-fg: #FB7185;
+    --status-danger-bg: rgba(251, 113, 133, 0.14);
+    --status-danger-border: rgba(251, 113, 133, 0.30);
+
+    --status-info-fg: #38BDF8;
+    --status-info-bg: rgba(56, 189, 248, 0.14);
+    --status-info-border: rgba(56, 189, 248, 0.30);
+  }
+
+  :root[data-theme='system'][data-brand='amber'] {
+    --brand-accent: rgb(var(--brand-700));
+    --brand-accent-hover: rgb(var(--brand-600));
+  }
+}

@@ -264,8 +264,17 @@ function AppShell({
               data-testid="header-store-logo"
             />
           ) : (
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-white/10 text-white">
-              <Store className="h-4 w-4" />
+            <div
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-white/10"
+              aria-hidden="true"
+            >
+              <svg viewBox="0 0 256 256" className="h-5 w-5" fill="none">
+                <path
+                  fill="#F6F5F1"
+                  d="M24 32 H64 L128 96 L192 32 H232 V224 H192 V88 L128 152 L64 88 V224 H24 Z"
+                />
+                <rect fill="rgb(var(--brand-400))" x="96" y="184" width="64" height="40" />
+              </svg>
             </div>
           )}
           <div className="leading-tight min-w-0">

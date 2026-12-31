@@ -21,9 +21,9 @@
 - [x] T014 Criar `docs/skills-workflow.md` (excluindo Tasteskill por ora)
 
 ## Fase 3 — Identidade Visual (Logo, Tipografia e Tokens)
-- [ ] T015 Propor e criar logotipo SVG (claro, escuro, ícone quadrado e favicon)
-- [ ] T016 Formalizar tokens semânticos e hierarquia tipográfica em `DESIGN.md` e CSS (`tabular-nums`, WCAG AA)
-- [ ] T017 Definir tokens de dark mode opcional compatíveis com os 6 presets `brand-*`
+- [x] T015 Propor e criar logotipo SVG (claro, escuro, ícone quadrado e favicon)
+- [x] T016 Formalizar tokens semânticos e hierarquia tipográfica em `DESIGN.md` e CSS (`tabular-nums`, WCAG AA)
+- [x] T017 Definir tokens de dark mode opcional compatíveis com os 6 presets `brand-*`
 
 ## Fase 3.5 — Migração do Frontend para Vue 3 (Paridade Total)
 - [ ] T018 Criar suíte Playwright E2E de contrato sobre o MVP React atual (PDV, peso, pagamento misto, produtos/CSV/WAC, caixa, clientes/fidelidade, login/PIN, IA)

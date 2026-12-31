@@ -29,6 +29,7 @@ async function main() {
   const jsPath = path.join(outDir, 'bundle.js');
   const cssPath = path.join(outDir, 'bundle.css');
   const wasmPath = require.resolve('sql.js/dist/sql-wasm.wasm');
+  const faviconPath = path.join(posRoot, 'public', 'favicon.svg');
 
   if (!fs.existsSync(jsPath)) {
     throw new Error(`Missing built JS bundle at ${jsPath}`);
@@ -37,13 +38,19 @@ async function main() {
   const jsCode = fs.readFileSync(jsPath, 'utf8');
   const cssCode = fs.existsSync(cssPath) ? fs.readFileSync(cssPath, 'utf8') : '';
   const wasmBase64 = fs.readFileSync(wasmPath).toString('base64');
+  const faviconBase64 = fs.existsSync(faviconPath)
+    ? fs.readFileSync(faviconPath).toString('base64')
+    : '';
+  const faviconTag = faviconBase64
+    ? `\n    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,${faviconBase64}" />`
+    : '';
 
   const html = `<!doctype html>
 <html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#161614" />
+    <meta name="theme-color" content="#161614" />${faviconTag}
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

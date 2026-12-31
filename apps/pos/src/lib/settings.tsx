@@ -174,6 +174,7 @@ function mixRgb(
 export function applyThemeColor(themeColor: string): void {
   const root = document.documentElement;
   const preset = THEME_PRESETS.find((p) => p.id === themeColor);
+  root.dataset.brand = preset ? preset.id : 'custom';
   let palette: Record<string, string>;
 
   if (preset) {
