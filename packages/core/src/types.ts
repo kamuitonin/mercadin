@@ -44,6 +44,7 @@ export interface LoyaltyConfig {
   spendThresholdCents: number;
   expirationDays: number | null;
   defaultPhoneCountryCode: string | null;
+  messageTemplate?: string | null;
   rewardProducts: LoyaltyRewardProductConfig[];
 }
 
@@ -52,6 +53,7 @@ export const DEFAULT_LOYALTY_CONFIG: LoyaltyConfig = {
   spendThresholdCents: 10000,
   expirationDays: null,
   defaultPhoneCountryCode: null,
+  messageTemplate: null,
   rewardProducts: [],
 };
 
@@ -121,6 +123,8 @@ export interface Product {
   minStockMilli: number;
   isFavorite: boolean;
   imageUrl: string | null;
+  isTaxable: boolean;
+  taxRateBps: number;
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;
@@ -169,6 +173,8 @@ export interface Sale {
   id: string;
   cashSessionId: string;
   customerId: string | null;
+  subtotalCents: number;
+  taxCents: number;
   totalCents: number;
   status: SaleStatus;
   voidReason: string | null;
@@ -197,6 +203,8 @@ export interface SaleItem {
   unitPriceCents: number;
   unitCostCents: number;
   lineTotalCents: number;
+  taxRateBps: number;
+  taxCents: number;
   isLoyaltyReward: boolean;
   createdAt: string;
   updatedAt: string;
@@ -231,6 +239,8 @@ export interface CreateProductInput {
   minStockMilli?: number;
   isFavorite?: boolean;
   imageUrl?: string | null;
+  isTaxable?: boolean;
+  taxRateBps?: number;
 }
 
 export interface UpdateProductInput {
@@ -243,6 +253,8 @@ export interface UpdateProductInput {
   minStockMilli?: number;
   isFavorite?: boolean;
   imageUrl?: string | null;
+  isTaxable?: boolean;
+  taxRateBps?: number;
 }
 
 export type BulkImportConflictPolicy = 'skip' | 'update' | 'upsert';
@@ -379,6 +391,8 @@ export interface SavedPurchase {
   customerEmail: string | null;
   customerPhone: string | null;
   notes: string | null;
+  subtotalCents: number;
+  taxCents: number;
   totalCents: number;
   status: SavedPurchaseStatus;
   convertedSaleId: string | null;
@@ -398,6 +412,8 @@ export interface SavedPurchaseItem {
   qtyMilli: number;
   unitPriceCents: number;
   lineTotalCents: number;
+  taxRateBps: number;
+  taxCents: number;
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;

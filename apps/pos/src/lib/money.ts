@@ -55,6 +55,29 @@ export function milliToInputValue(milli: number, decimals = 3): string {
 }
 
 /**
+ * Parse a percentage string (e.g. "13", "8,25", "8.25%", "5.5") into integer basis points (0..10000).
+ * Returns null if invalid or out of range.
+ */
+export function parseTaxPercentToBps(raw: string): number | null {
+  const cleaned = raw.trim().replace(/%/g, '').replace(/\s+/g, '').replace(',', '.');
+  if (!cleaned) return null;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return null;
+  const bps = Math.round(num * 100);
+  if (bps < 0 || bps > 10000) return null;
+  return bps;
+}
+
+/**
+ * Format integer basis points (e.g. 1300 -> "13", 825 -> "8,25") for tax rate inputs.
+ */
+export function bpsToTaxInputValue(bps: number): string {
+  const val = bps / 100;
+  if (Number.isInteger(val)) return String(val);
+  return val.toFixed(2).replace(/\.?0+$/, '').replace('.', ',');
+}
+
+/**
  * Format ISO timestamp to locale-aware short date/time.
  */
 export function formatDateTimeBR(iso: string, locale = 'pt-BR'): string {

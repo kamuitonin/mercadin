@@ -6,10 +6,12 @@ import {
   ExternalLink,
   Gift,
   MessageCircle,
+  MessageSquare,
   Sparkles,
   X,
 } from 'lucide-react';
 import {
+  buildLoyaltySmsUrl,
   buildLoyaltyWhatsAppUrl,
   formatLoyaltyWhatsAppMessage,
   sendLoyaltyWebhook,
@@ -47,6 +49,29 @@ export function PostSaleLoyaltyModal({
   const whatsappUrl = useMemo(() => {
     if (!customer.whatsappOptIn) return null;
     return buildLoyaltyWhatsAppUrl({
+      customer,
+      loyaltyConfig,
+      currencyCode: settings.currencyCode,
+      storeName: settings.storeName,
+      formatMoney,
+      language,
+      unlockedNow,
+      redeemedNow,
+    });
+  }, [
+    customer,
+    formatMoney,
+    language,
+    loyaltyConfig,
+    redeemedNow,
+    settings.currencyCode,
+    settings.storeName,
+    unlockedNow,
+  ]);
+
+  const smsUrl = useMemo(() => {
+    if (!customer.whatsappOptIn) return null;
+    return buildLoyaltySmsUrl({
       customer,
       loyaltyConfig,
       currencyCode: settings.currencyCode,
@@ -262,6 +287,17 @@ export function PostSaleLoyaltyModal({
                 <span>{t('loyalty.postSale.sendWhatsApp')}</span>
                 <ExternalLink className="h-3.5 w-3.5 opacity-80" />
               </a>
+
+              {smsUrl && (
+                <a
+                  href={smsUrl}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#E5E3DC] bg-white px-4 py-2.5 text-sm font-semibold text-[#181816] hover:bg-stone-50 transition"
+                  data-testid="post-sale-sms-btn"
+                >
+                  <MessageSquare className="h-4 w-4 text-stone-600" />
+                  <span>{t('loyalty.postSale.sendSms')}</span>
+                </a>
+              )}
 
               {webhookStatus === 'sent' && (
                 <p

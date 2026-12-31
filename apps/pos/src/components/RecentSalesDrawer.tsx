@@ -555,6 +555,14 @@ export function RecentSalesDrawer({
                         </li>
                       ))}
                     </ul>
+                    {draft.taxCents > 0 && (
+                      <p className="mt-1.5 text-[11px] text-stone-500 font-mono tabular-nums">
+                        {t('sales.subtotal')}: {formatMoney(draft.subtotalCents)} ·{' '}
+                        <span className="font-semibold text-amber-800">
+                          {t('sales.taxes')}: +{formatMoney(draft.taxCents)}
+                        </span>
+                      </p>
+                    )}
 
                     {!openSession && (
                       <p className="mt-2 text-[11px] font-medium text-amber-700">
@@ -743,6 +751,14 @@ export function RecentSalesDrawer({
                       </li>
                     ))}
                   </ul>
+                  {sale.taxCents > 0 && (
+                    <p className="mt-1.5 text-[11px] text-stone-500 font-mono tabular-nums">
+                      {t('sales.subtotal')}: {formatMoney(sale.subtotalCents)} ·{' '}
+                      <span className="font-semibold text-amber-800">
+                        {t('sales.taxes')}: +{formatMoney(sale.taxCents)}
+                      </span>
+                    </p>
+                  )}
 
                   {/* Payments */}
                   <div className="mt-2 flex flex-wrap gap-1.5">

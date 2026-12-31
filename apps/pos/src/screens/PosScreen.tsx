@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AuthUser, GuardedMercadinService } from '@mercadin/auth';
 import {
+  calculateLineTaxCents,
   calculateLineTotalCents,
   formatQtyMilli,
+  formatTaxRateBps,
   type CashSession,
   type CreateSaleItemInput,
   type Customer,
@@ -145,14 +147,25 @@ export function PosScreen({
   const filteredProductsRef = useRef(filteredProducts);
   filteredProductsRef.current = filteredProducts;
 
-  const cartTotalCents = useMemo(
-    () =>
-      cart.reduce(
-        (sum, item) => sum + calculateLineTotalCents(item.qtyMilli, item.product.priceCents),
-        0,
-      ),
-    [cart],
-  );
+  const { cartSubtotalCents, cartTaxCents, cartTotalCents } = useMemo(() => {
+    let subtotal = 0;
+    let tax = 0;
+    for (const item of cart) {
+      const lineSubtotal = calculateLineTotalCents(item.qtyMilli, item.product.priceCents);
+      const lineTax = calculateLineTaxCents(
+        lineSubtotal,
+        Boolean(item.product.isTaxable),
+        item.product.taxRateBps ?? 0,
+      );
+      subtotal += lineSubtotal;
+      tax += lineTax;
+    }
+    return {
+      cartSubtotalCents: subtotal,
+      cartTaxCents: tax,
+      cartTotalCents: subtotal + tax,
+    };
+  }, [cart]);
 
   const pendingReviewSalesCount = useMemo(
     () =>
@@ -390,6 +403,8 @@ export function PosScreen({
             minStockMilli: 0,
             isFavorite: false,
             imageUrl: null,
+            isTaxable: item.taxRateBps > 0,
+            taxRateBps: item.taxRateBps ?? 0,
             createdAt: item.createdAt,
             updatedAt: item.updatedAt,
             deletedAt: null,
@@ -798,6 +813,11 @@ export function PosScreen({
                       <span className="font-mono text-[10px] text-stone-400">
                         /{product.unit}
                       </span>
+                      {product.isTaxable && product.taxRateBps > 0 && (
+                        <span className="rounded bg-amber-50 px-1 py-0.5 font-mono text-[9px] font-semibold text-amber-800 border border-amber-200/80">
+                          +{formatTaxRateBps(product.taxRateBps, locale)}
+                        </span>
+                      )}
                     </div>
 
                     <span
@@ -905,6 +925,11 @@ export function PosScreen({
                 item.qtyMilli,
                 item.product.priceCents,
               );
+              const lineTax = calculateLineTaxCents(
+                lineTotal,
+                Boolean(item.product.isTaxable),
+                item.product.taxRateBps ?? 0,
+              );
               const willBeNegative =
                 item.product.stockMilli <= 0 || item.qtyMilli > item.product.stockMilli;
               return (
@@ -935,6 +960,11 @@ export function PosScreen({
                         </div>
                         <p className="font-mono text-[11px] text-stone-400 tabular-nums mt-0.5">
                           {formatMoney(item.product.priceCents)} / {item.product.unit}
+                          {lineTax > 0 && (
+                            <span className="ml-1.5 text-amber-700 font-semibold">
+                              +{formatMoney(lineTax)} ({formatTaxRateBps(item.product.taxRateBps, locale)})
+                            </span>
+                          )}
                         </p>
                       </div>
                     </div>
@@ -1002,6 +1032,22 @@ export function PosScreen({
 
         {/* Receipt Footer with dashed hairline */}
         <div className="border-t border-dashed border-stone-300 bg-white px-5 py-4 space-y-2.5 shrink-0">
+          {cartTaxCents > 0 && (
+            <div className="space-y-1 border-b border-stone-100 pb-2 text-xs text-stone-600">
+              <div className="flex items-center justify-between">
+                <span>{t('pos.subtotal')}</span>
+                <span className="font-mono tabular-nums" data-testid="cart-subtotal">
+                  {formatMoney(cartSubtotalCents)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-amber-800 font-medium">
+                <span>{t('pos.taxes')}</span>
+                <span className="font-mono tabular-nums" data-testid="cart-taxes">
+                  +{formatMoney(cartTaxCents)}
+                </span>
+              </div>
+            </div>
+          )}
           <div className="flex items-baseline justify-between">
             <span className="text-[12px] font-semibold uppercase tracking-[0.06em] text-stone-500">
               {t('pos.total')}
@@ -1092,6 +1138,8 @@ export function PosScreen({
 
       {showPayment && (
         <MixedPaymentModal
+          subtotalCents={cartSubtotalCents}
+          taxCents={cartTaxCents}
           totalCents={cartTotalCents}
           service={service}
           products={products}
@@ -1115,6 +1163,8 @@ export function PosScreen({
 
       {finalizeDraftTarget && (
         <MixedPaymentModal
+          subtotalCents={finalizeDraftTarget.subtotalCents}
+          taxCents={finalizeDraftTarget.taxCents}
           totalCents={finalizeDraftTarget.totalCents}
           onConfirm={handleConfirmFinalizeDraft}
           onClose={() => setFinalizeDraftTarget(null)}

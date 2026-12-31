@@ -17,6 +17,7 @@ import {
   History,
   Mail,
   MessageCircle,
+  MessageSquare,
   Pencil,
   Phone,
   Plus,
@@ -30,7 +31,7 @@ import {
 } from 'lucide-react';
 import { PhoneCountryInput } from '../components/PhoneCountryInput';
 import { useAuth } from '../lib/auth';
-import { buildLoyaltyWhatsAppUrl } from '../lib/loyaltyDispatch';
+import { buildLoyaltySmsUrl, buildLoyaltyWhatsAppUrl } from '../lib/loyaltyDispatch';
 import { formatDateTimeBR, parseBRLToCents } from '../lib/money';
 import {
   composePhoneWithCountryCode,
@@ -395,6 +396,17 @@ export function CustomersScreen({
       })
     : null;
 
+  const smsUrl = selectedCustomer?.whatsappOptIn
+    ? buildLoyaltySmsUrl({
+        customer: selectedCustomer,
+        loyaltyConfig,
+        currencyCode: settings.currencyCode,
+        storeName: settings.storeName,
+        formatMoney,
+        language,
+      })
+    : null;
+
   const filterChips: Array<{ id: CustomerFilter; label: string }> = [
     { id: 'all', label: t('customers.filterAll') },
     { id: 'rewards', label: t('customers.filterRewards') },
@@ -738,16 +750,28 @@ export function CustomersScreen({
                     </div>
 
                     {whatsappUrl ? (
-                      <a
-                        href={whatsappUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition"
-                        data-testid="customer-whatsapp-btn"
-                      >
-                        <MessageCircle className="h-3.5 w-3.5" />
-                        {t('customers.whatsappBtn')}
-                      </a>
+                      <div className="space-y-2">
+                        <a
+                          href={whatsappUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition"
+                          data-testid="customer-whatsapp-btn"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                          {t('customers.whatsappBtn')}
+                        </a>
+                        {smsUrl && (
+                          <a
+                            href={smsUrl}
+                            className="w-full inline-flex items-center justify-center gap-1.5 rounded-md border border-[#E5E3DC] bg-white px-3 py-2 text-xs font-semibold text-[#181816] hover:bg-stone-50 transition"
+                            data-testid="customer-sms-btn"
+                          >
+                            <MessageSquare className="h-3.5 w-3.5 text-stone-600" />
+                            {t('customers.smsBtn')}
+                          </a>
+                        )}
+                      </div>
                     ) : (
                       <div className="space-y-1.5">
                         <button
@@ -759,6 +783,16 @@ export function CustomersScreen({
                         >
                           <MessageCircle className="h-3.5 w-3.5" />
                           {t('customers.whatsappBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled
+                          title={t('customers.whatsappDisabledHint')}
+                          className="w-full inline-flex items-center justify-center gap-1.5 rounded-md border border-[#E5E3DC] bg-stone-100 px-3 py-2 text-xs font-semibold text-stone-400 cursor-not-allowed"
+                          data-testid="customer-sms-btn"
+                        >
+                          <MessageSquare className="h-3.5 w-3.5" />
+                          {t('customers.smsBtn')}
                         </button>
                         <p className="text-[11px] text-stone-500">
                           {t('customers.whatsappDisabledHint')}

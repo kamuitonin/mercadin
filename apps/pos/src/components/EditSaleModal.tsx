@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  calculateLineTaxCents,
   calculateLineTotalCents,
   formatQtyMilli,
+  formatTaxRateBps,
   generateUuidV7,
   type Product,
   type ProductUnit,
@@ -35,6 +37,7 @@ interface EditableSaleItem {
   productName: string;
   unit: ProductUnit;
   unitPriceCents: number;
+  taxRateBps: number;
   qtyMilli: number;
   qtyInput: string;
 }
@@ -59,7 +62,8 @@ function normalizeOptional(value: string): string | null {
 }
 
 export function EditSaleModal({ sale, products, onSave, onClose }: EditSaleModalProps) {
-  const { formatMoney, settings, getPaymentMethodMeta, t } = useStoreSettings();
+  const { formatMoney, settings, getPaymentMethodMeta, language, t } = useStoreSettings();
+  const locale = language === 'en' ? 'en-US' : 'pt-BR';
   const productSearchInputRef = useRef<HTMLInputElement>(null);
 
   const productById = useMemo(() => {
@@ -77,6 +81,7 @@ export function EditSaleModal({ sale, products, onSave, onClose }: EditSaleModal
       productName: item.productName,
       unit: item.unit,
       unitPriceCents: item.unitPriceCents,
+      taxRateBps: item.taxRateBps ?? 0,
       qtyMilli: item.qtyMilli,
       qtyInput: milliToInputValue(item.qtyMilli, 3),
     })),
@@ -138,17 +143,38 @@ export function EditSaleModal({ sale, products, onSave, onClose }: EditSaleModal
     return productById.get(item.productId)?.priceCents ?? item.unitPriceCents;
   };
 
-  const computedTotalCents = useMemo(
-    () =>
-      items.reduce((sum, item) => {
-        if (item.qtyMilli <= 0) return sum;
-        const unitPrice = itemsDirty
-          ? (productById.get(item.productId)?.priceCents ?? item.unitPriceCents)
-          : item.unitPriceCents;
-        return sum + calculateLineTotalCents(item.qtyMilli, unitPrice);
-      }, 0),
-    [items, itemsDirty, productById],
-  );
+  const effectiveTaxRateBps = (item: EditableSaleItem): number => {
+    if (!itemsDirty) return item.taxRateBps ?? 0;
+    const prod = productById.get(item.productId);
+    if (!prod) return item.taxRateBps ?? 0;
+    return prod.isTaxable ? (prod.taxRateBps ?? 0) : 0;
+  };
+
+  const { computedSubtotalCents, computedTaxCents, computedTotalCents } = useMemo(() => {
+    let subtotal = 0;
+    let tax = 0;
+    for (const item of items) {
+      if (item.qtyMilli <= 0) continue;
+      const prod = productById.get(item.productId);
+      const unitPrice = itemsDirty ? (prod?.priceCents ?? item.unitPriceCents) : item.unitPriceCents;
+      const rateBps = itemsDirty
+        ? prod
+          ? prod.isTaxable
+            ? (prod.taxRateBps ?? 0)
+            : 0
+          : (item.taxRateBps ?? 0)
+        : (item.taxRateBps ?? 0);
+      const lineSub = calculateLineTotalCents(item.qtyMilli, unitPrice);
+      const lineTax = calculateLineTaxCents(lineSub, rateBps > 0, rateBps);
+      subtotal += lineSub;
+      tax += lineTax;
+    }
+    return {
+      computedSubtotalCents: subtotal,
+      computedTaxCents: tax,
+      computedTotalCents: subtotal + tax,
+    };
+  }, [items, itemsDirty, productById]);
 
   // Auto-sync single payment amount when items change and user has not manually diverged it
   useEffect(() => {
@@ -214,6 +240,7 @@ export function EditSaleModal({ sale, products, onSave, onClose }: EditSaleModal
         next[idx] = {
           ...next[idx],
           unitPriceCents: product.priceCents,
+          taxRateBps: product.isTaxable ? (product.taxRateBps ?? 0) : 0,
           qtyMilli: nextQty,
           qtyInput: milliToInputValue(nextQty, 3),
         };
@@ -227,6 +254,7 @@ export function EditSaleModal({ sale, products, onSave, onClose }: EditSaleModal
           productName: product.name,
           unit: product.unit,
           unitPriceCents: product.priceCents,
+          taxRateBps: product.isTaxable ? (product.taxRateBps ?? 0) : 0,
           qtyMilli: 1000,
           qtyInput: '1',
         },
@@ -568,8 +596,10 @@ export function EditSaleModal({ sale, products, onSave, onClose }: EditSaleModal
               ) : (
                 items.map((item) => {
                   const unitPrice = effectiveUnitPriceCents(item);
+                  const rateBps = effectiveTaxRateBps(item);
                   const lineTotal =
                     item.qtyMilli > 0 ? calculateLineTotalCents(item.qtyMilli, unitPrice) : 0;
+                  const lineTax = calculateLineTaxCents(lineTotal, rateBps > 0, rateBps);
                   return (
                     <div
                       key={item.key}
@@ -581,6 +611,11 @@ export function EditSaleModal({ sale, products, onSave, onClose }: EditSaleModal
                         </p>
                         <p className="font-mono text-[11px] text-stone-400 tabular-nums">
                           {formatMoney(unitPrice)} / {item.unit}
+                          {lineTax > 0 && (
+                            <span className="ml-1.5 font-semibold text-amber-700">
+                              +{formatMoney(lineTax)} ({formatTaxRateBps(rateBps, locale)})
+                            </span>
+                          )}
                         </p>
                       </div>
 
@@ -637,6 +672,19 @@ export function EditSaleModal({ sale, products, onSave, onClose }: EditSaleModal
                     </div>
                   );
                 })
+              )}
+              {items.length > 0 && computedTaxCents > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F6F5F1]/60 px-3.5 py-2 text-xs text-stone-600 font-mono tabular-nums">
+                  <span>
+                    {t('pos.subtotal')}: {formatMoney(computedSubtotalCents)}
+                  </span>
+                  <span className="font-semibold text-amber-800">
+                    {t('pos.taxes')}: +{formatMoney(computedTaxCents)}
+                  </span>
+                  <span className="font-bold text-[#181816]">
+                    {t('pos.total')}: {formatMoney(computedTotalCents)}
+                  </span>
+                </div>
               )}
             </div>
           </section>

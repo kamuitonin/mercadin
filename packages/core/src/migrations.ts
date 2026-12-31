@@ -284,6 +284,28 @@ CREATE INDEX IF NOT EXISTS idx_sales_customer ON sales (customer_id, created_at)
 ALTER TABLE sale_items ADD COLUMN is_loyalty_reward INTEGER NOT NULL DEFAULT 0 CHECK (is_loyalty_reward IN (0, 1));
 `,
   },
+  {
+    version: 6,
+    name: 'product_and_sale_taxes',
+    sql: `
+ALTER TABLE products ADD COLUMN is_taxable INTEGER NOT NULL DEFAULT 0 CHECK (is_taxable IN (0, 1));
+ALTER TABLE products ADD COLUMN tax_rate_bps INTEGER NOT NULL DEFAULT 0 CHECK (tax_rate_bps >= 0);
+
+ALTER TABLE sales ADD COLUMN subtotal_cents INTEGER NOT NULL DEFAULT 0 CHECK (subtotal_cents >= 0);
+ALTER TABLE sales ADD COLUMN tax_cents INTEGER NOT NULL DEFAULT 0 CHECK (tax_cents >= 0);
+UPDATE sales SET subtotal_cents = total_cents WHERE subtotal_cents = 0 AND total_cents > 0;
+
+ALTER TABLE sale_items ADD COLUMN tax_rate_bps INTEGER NOT NULL DEFAULT 0 CHECK (tax_rate_bps >= 0);
+ALTER TABLE sale_items ADD COLUMN tax_cents INTEGER NOT NULL DEFAULT 0 CHECK (tax_cents >= 0);
+
+ALTER TABLE saved_purchases ADD COLUMN subtotal_cents INTEGER NOT NULL DEFAULT 0 CHECK (subtotal_cents >= 0);
+ALTER TABLE saved_purchases ADD COLUMN tax_cents INTEGER NOT NULL DEFAULT 0 CHECK (tax_cents >= 0);
+UPDATE saved_purchases SET subtotal_cents = total_cents WHERE subtotal_cents = 0 AND total_cents > 0;
+
+ALTER TABLE saved_purchase_items ADD COLUMN tax_rate_bps INTEGER NOT NULL DEFAULT 0 CHECK (tax_rate_bps >= 0);
+ALTER TABLE saved_purchase_items ADD COLUMN tax_cents INTEGER NOT NULL DEFAULT 0 CHECK (tax_cents >= 0);
+`,
+  },
 ];
 
 export async function runMigrations(db: DbAdapter): Promise<void> {

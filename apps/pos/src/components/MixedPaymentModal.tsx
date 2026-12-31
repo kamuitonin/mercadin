@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import {
+  calculateLineTaxCents,
   calculateLineTotalCents,
   generateUuidV7,
   type Customer,
@@ -39,6 +40,8 @@ export interface LoyaltyCheckoutPayload {
 
 interface MixedPaymentModalProps {
   totalCents: number;
+  subtotalCents?: number;
+  taxCents?: number;
   onConfirm: (payments: ConfirmedPaymentLine[]) => Promise<void>;
   onClose: () => void;
   service?: MercadinService;
@@ -52,6 +55,8 @@ interface MixedPaymentModalProps {
 
 export function MixedPaymentModal({
   totalCents,
+  subtotalCents,
+  taxCents,
   onConfirm,
   onClose,
   service,
@@ -73,17 +78,71 @@ export function MixedPaymentModal({
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [rewardSelections, setRewardSelections] = useState<LoyaltyRewardSelection[]>([]);
 
-  const zeroCartDiscountCents = useMemo(
-    () =>
-      rewardSelections
-        .filter((sel) => sel.mode === 'zero_cart')
-        .reduce(
-          (sum, sel) => sum + calculateLineTotalCents(sel.qtyMilli, sel.product.priceCents),
-          0,
-        ),
-    [rewardSelections],
-  );
-  const effectiveTotalCents = Math.max(0, totalCents - zeroCartDiscountCents);
+  const { effectiveSubtotalCents, effectiveTaxCents, effectiveTotalCents, zeroCartDiscountCents } =
+    useMemo(() => {
+      const zeroRewards = rewardSelections.filter((sel) => sel.mode === 'zero_cart');
+      if (zeroRewards.length === 0) {
+        const baseTax = taxCents ?? 0;
+        const baseSubtotal = subtotalCents ?? Math.max(0, totalCents - baseTax);
+        return {
+          effectiveSubtotalCents: baseSubtotal,
+          effectiveTaxCents: baseTax,
+          effectiveTotalCents: totalCents,
+          zeroCartDiscountCents: 0,
+        };
+      }
+
+      if (cartItems && cartItems.length > 0) {
+        const deductByProduct = new Map<string, number>();
+        for (const reward of zeroRewards) {
+          deductByProduct.set(
+            reward.product.id,
+            (deductByProduct.get(reward.product.id) ?? 0) + reward.qtyMilli,
+          );
+        }
+        let sub = 0;
+        let tax = 0;
+        for (const item of cartItems) {
+          const deductLeft = deductByProduct.get(item.product.id) ?? 0;
+          let paidQty = item.qtyMilli;
+          if (deductLeft > 0) {
+            const deducted = Math.min(item.qtyMilli, deductLeft);
+            deductByProduct.set(item.product.id, deductLeft - deducted);
+            paidQty = item.qtyMilli - deducted;
+          }
+          if (paidQty > 0) {
+            const lineSub = calculateLineTotalCents(paidQty, item.product.priceCents);
+            const lineTax = calculateLineTaxCents(
+              lineSub,
+              Boolean(item.product.isTaxable),
+              item.product.taxRateBps ?? 0,
+            );
+            sub += lineSub;
+            tax += lineTax;
+          }
+        }
+        const effTotal = sub + tax;
+        return {
+          effectiveSubtotalCents: sub,
+          effectiveTaxCents: tax,
+          effectiveTotalCents: effTotal,
+          zeroCartDiscountCents: Math.max(0, totalCents - effTotal),
+        };
+      }
+
+      const discount = zeroRewards.reduce(
+        (sum, sel) => sum + calculateLineTotalCents(sel.qtyMilli, sel.product.priceCents),
+        0,
+      );
+      const effTotal = Math.max(0, totalCents - discount);
+      const baseTax = taxCents ?? 0;
+      return {
+        effectiveSubtotalCents: Math.max(0, effTotal - baseTax),
+        effectiveTaxCents: baseTax,
+        effectiveTotalCents: effTotal,
+        zeroCartDiscountCents: discount,
+      };
+    }, [cartItems, rewardSelections, subtotalCents, taxCents, totalCents]);
   const isStandaloneZeroRedemption =
     effectiveTotalCents === 0 && rewardSelections.length > 0;
   const showLoyaltyPanel = Boolean(
@@ -251,6 +310,17 @@ export function MixedPaymentModal({
                 </span>
               )}
             </p>
+            {effectiveTaxCents > 0 && (
+              <p
+                className="mt-0.5 text-xs text-stone-500 font-mono tabular-nums"
+                data-testid="payment-modal-tax"
+              >
+                {t('pay.subtotal')}: {formatMoney(effectiveSubtotalCents)} ·{' '}
+                <span className="text-amber-800 font-semibold">
+                  {t('pay.taxes')}: +{formatMoney(effectiveTaxCents)}
+                </span>
+              </p>
+            )}
           </div>
           <button
             type="button"

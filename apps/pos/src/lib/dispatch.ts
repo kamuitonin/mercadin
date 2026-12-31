@@ -5,6 +5,8 @@ export interface DispatchItemSummary {
   unit: 'un' | 'kg';
   qtyMilli: number;
   lineTotalCents: number;
+  taxRateBps?: number;
+  taxCents?: number;
 }
 
 export interface DispatchEntry {
@@ -17,6 +19,8 @@ export interface DispatchEntry {
   customerEmail?: string | null;
   customerPhone?: string | null;
   notes?: string | null;
+  subtotalCents?: number;
+  taxCents?: number;
   totalCents: number;
   items: DispatchItemSummary[];
   payments?: Array<{ method: string; amountCents: number; changeCents?: number }>;
@@ -45,6 +49,8 @@ export type SaleDispatchInput = SaleWithDetails & {
   customerEmail?: string | null;
   customerPhone?: string | null;
   notes?: string | null;
+  subtotalCents?: number;
+  taxCents?: number;
 };
 
 export interface DraftDispatchItemInput {
@@ -52,6 +58,8 @@ export interface DraftDispatchItemInput {
   unit: ProductUnit;
   qtyMilli: number;
   lineTotalCents: number;
+  taxRateBps?: number;
+  taxCents?: number;
 }
 
 export interface DraftDispatchInput {
@@ -63,6 +71,8 @@ export interface DraftDispatchInput {
   customerEmail?: string | null;
   customerPhone?: string | null;
   notes?: string | null;
+  subtotalCents?: number;
+  taxCents?: number;
   totalCents?: number;
   items: DraftDispatchItemInput[];
 }
@@ -163,12 +173,16 @@ export function saleToDispatchEntry(sale: SaleDispatchInput): DispatchEntry {
     customerEmail: trimOrNull(sale.customerEmail),
     customerPhone: trimOrNull(sale.customerPhone),
     notes: trimOrNull(sale.notes),
+    subtotalCents: sale.subtotalCents ?? sale.totalCents,
+    taxCents: sale.taxCents ?? 0,
     totalCents: sale.totalCents,
     items: sale.items.map((item) => ({
       productName: item.productName,
       unit: item.unit,
       qtyMilli: item.qtyMilli,
       lineTotalCents: item.lineTotalCents,
+      taxRateBps: item.taxRateBps ?? 0,
+      taxCents: item.taxCents ?? 0,
     })),
     payments: sale.payments.map((payment) => ({
       method: payment.method,
@@ -194,12 +208,19 @@ export function draftToDispatchEntry(draft: DraftDispatchInput): DispatchEntry {
     customerEmail: trimOrNull(draft.customerEmail),
     customerPhone: trimOrNull(draft.customerPhone),
     notes: trimOrNull(draft.notes),
+    subtotalCents:
+      typeof draft.subtotalCents === 'number'
+        ? draft.subtotalCents
+        : computedTotalCents - (draft.taxCents ?? 0),
+    taxCents: draft.taxCents ?? 0,
     totalCents: computedTotalCents,
     items: draft.items.map((item) => ({
       productName: item.productName,
       unit: item.unit,
       qtyMilli: item.qtyMilli,
       lineTotalCents: item.lineTotalCents,
+      taxRateBps: item.taxRateBps ?? 0,
+      taxCents: item.taxCents ?? 0,
     })),
   };
 }
@@ -216,6 +237,8 @@ function getSummaryLabels(language: 'pt' | 'en') {
       phone: 'Phone',
       notes: 'Notes',
       items: 'Items',
+      subtotal: 'Subtotal',
+      taxes: 'Taxes',
       total: 'Total',
       payments: 'Payments',
       change: 'change',
@@ -239,6 +262,8 @@ function getSummaryLabels(language: 'pt' | 'en') {
     phone: 'Telefone',
     notes: 'Obs.',
     items: 'Itens',
+    subtotal: 'Subtotal',
+    taxes: 'Impostos',
     total: 'Total',
     payments: 'Pagamentos',
     change: 'troco',
@@ -289,6 +314,11 @@ function formatEntryLines(
     lines.push(`- ${qty} x ${item.productName} = ${opts.formatMoney(item.lineTotalCents)}`);
   }
 
+  if ((entry.taxCents ?? 0) > 0) {
+    const subtotal = entry.subtotalCents ?? entry.totalCents - (entry.taxCents ?? 0);
+    lines.push(`${labels.subtotal}: ${opts.formatMoney(subtotal)}`);
+    lines.push(`${labels.taxes}: ${opts.formatMoney(entry.taxCents ?? 0)}`);
+  }
   lines.push(`${labels.total}: ${opts.formatMoney(entry.totalCents)}`);
 
   if (entry.payments && entry.payments.length > 0) {
@@ -339,6 +369,8 @@ export function formatBatchSummaryText(
     string,
     { productName: string; unit: 'un' | 'kg'; qtyMilli: number; lineTotalCents: number }
   >();
+  let grandSubtotalCents = 0;
+  let grandTaxCents = 0;
   let grandTotalCents = 0;
 
   entries.forEach((entry, index) => {
@@ -348,6 +380,10 @@ export function formatBatchSummaryText(
     lines.push(`[${index + 1}/${entries.length}]`);
     lines.push(...formatEntryLines(entry, opts, false));
 
+    const entryTaxCents = entry.taxCents ?? 0;
+    const entrySubtotalCents = entry.subtotalCents ?? entry.totalCents - entryTaxCents;
+    grandSubtotalCents += entrySubtotalCents;
+    grandTaxCents += entryTaxCents;
     grandTotalCents += entry.totalCents;
 
     for (const item of entry.items) {
@@ -380,6 +416,10 @@ export function formatBatchSummaryText(
   }
 
   lines.push('----------------------------------------');
+  if (grandTaxCents > 0) {
+    lines.push(`${labels.subtotal}: ${opts.formatMoney(grandSubtotalCents)}`);
+    lines.push(`${labels.taxes}: ${opts.formatMoney(grandTaxCents)}`);
+  }
   lines.push(`${labels.grandTotal}: ${opts.formatMoney(grandTotalCents)}`);
   lines.push('');
   lines.push(labels.aiFooter);

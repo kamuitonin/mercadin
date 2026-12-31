@@ -13,7 +13,11 @@ import {
   parseBRLToCents,
   parseQtyToMilli,
 } from '../lib/money';
-import { inferCountryCode } from '../lib/loyaltyDispatch';
+import {
+  formatLoyaltyWhatsAppMessage,
+  inferCountryCode,
+  LOYALTY_MESSAGE_PLACEHOLDERS,
+} from '../lib/loyaltyDispatch';
 import { PHONE_COUNTRY_OPTIONS } from '../lib/phoneCountries';
 import { useStoreSettings } from '../lib/settings';
 
@@ -23,7 +27,7 @@ interface LoyaltyAdminSectionProps {
 }
 
 export function LoyaltyAdminSection({ products, onNotify }: LoyaltyAdminSectionProps) {
-  const { settings, updateSettings, t, currencySymbol, language } = useStoreSettings();
+  const { settings, updateSettings, t, currencySymbol, language, formatMoney } = useStoreSettings();
   const baseConfig: LoyaltyConfig = settings.loyaltyConfig ?? DEFAULT_LOYALTY_CONFIG;
 
   const [enabled, setEnabled] = useState(baseConfig.enabled);
@@ -35,6 +39,9 @@ export function LoyaltyAdminSection({ products, onNotify }: LoyaltyAdminSectionP
   );
   const [countryCodeInput, setCountryCodeInput] = useState(
     baseConfig.defaultPhoneCountryCode ?? '',
+  );
+  const [messageTemplate, setMessageTemplate] = useState(
+    baseConfig.messageTemplate ?? '',
   );
   const [rewardProducts, setRewardProducts] = useState<LoyaltyRewardProductConfig[]>(
     baseConfig.rewardProducts ?? [],
@@ -49,6 +56,7 @@ export function LoyaltyAdminSection({ products, onNotify }: LoyaltyAdminSectionP
     setThresholdInput(centsToInputValue(cfg.spendThresholdCents));
     setExpirationInput(cfg.expirationDays != null ? String(cfg.expirationDays) : '');
     setCountryCodeInput(cfg.defaultPhoneCountryCode ?? '');
+    setMessageTemplate(cfg.messageTemplate ?? '');
     setRewardProducts(cfg.rewardProducts ?? []);
     const nextQty: Record<string, string> = {};
     for (const item of cfg.rewardProducts ?? []) {
@@ -168,6 +176,7 @@ export function LoyaltyAdminSection({ products, onNotify }: LoyaltyAdminSectionP
       spendThresholdCents: thresholdCents,
       expirationDays,
       defaultPhoneCountryCode: cleanedCountryCode.length > 0 ? cleanedCountryCode : null,
+      messageTemplate: messageTemplate.trim().length > 0 ? messageTemplate.trim() : null,
       rewardProducts: normalizedRewards,
     };
 
@@ -424,6 +433,111 @@ export function LoyaltyAdminSection({ products, onNotify }: LoyaltyAdminSectionP
               })}
             </div>
           )}
+        </div>
+
+        {/* Custom balance message template */}
+        <div className="rounded-lg border border-[#E5E3DC] bg-white p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-[#181816]">
+                {t('loyalty.admin.messageTemplateLabel')}
+              </h3>
+              <p className="mt-0.5 text-xs text-stone-500">
+                {t('loyalty.admin.messageTemplateHint')}
+              </p>
+            </div>
+            {messageTemplate.trim().length > 0 && (
+              <button
+                type="button"
+                onClick={() => setMessageTemplate('')}
+                className="rounded-md border border-[#E5E3DC] bg-[#F6F5F1] px-2.5 py-1 text-xs font-semibold text-stone-600 hover:bg-stone-100"
+                data-testid="admin-loyalty-template-reset"
+              >
+                {t('loyalty.admin.messageTemplateReset')}
+              </button>
+            )}
+          </div>
+
+          <textarea
+            rows={4}
+            value={messageTemplate}
+            onChange={(e) => setMessageTemplate(e.target.value)}
+            placeholder={t('loyalty.admin.messageTemplatePlaceholder')}
+            className="w-full rounded-md border border-[#E5E3DC] bg-white px-3 py-2 text-sm text-[#181816] placeholder:text-stone-400 focus:border-brand-600 focus:outline-none"
+            data-testid="admin-loyalty-template-input"
+          />
+
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-medium text-stone-500">
+              {t('loyalty.admin.messageTemplateVarsLabel')}
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {LOYALTY_MESSAGE_PLACEHOLDERS.map((token) => (
+                <button
+                  key={token}
+                  type="button"
+                  onClick={() =>
+                    setMessageTemplate((prev) =>
+                      prev.length === 0 || /\s$/.test(prev) ? `${prev}${token}` : `${prev} ${token}`,
+                    )
+                  }
+                  className="rounded border border-[#E5E3DC] bg-[#F6F5F1] px-2 py-0.5 font-mono text-[11px] font-semibold text-stone-700 hover:border-brand-400 hover:bg-brand-50 hover:text-brand-800 transition"
+                  data-testid={`admin-loyalty-template-var-${token.slice(1, -1)}`}
+                >
+                  {token}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-md border border-[#E5E3DC] bg-[#F6F5F1]/60 p-3">
+            <p className="mb-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-stone-500">
+              {t('loyalty.admin.messageTemplatePreview')}
+            </p>
+            <pre
+              className="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-[#181816]"
+              data-testid="admin-loyalty-template-preview"
+            >
+              {(() => {
+                const parsedThreshold = parseBRLToCents(thresholdInput, false);
+                const previewThreshold =
+                  parsedThreshold && parsedThreshold > 0
+                    ? parsedThreshold
+                    : baseConfig.spendThresholdCents;
+                const previewProgress = Math.round(previewThreshold * 0.65);
+                return formatLoyaltyWhatsAppMessage({
+                  storeName: settings.storeName,
+                  customer: {
+                    id: 'preview',
+                    phone: '+1 416 555-0199',
+                    phoneNormalized: '14165550199',
+                    name: 'Maria',
+                    email: null,
+                    birthday: null,
+                    notes: null,
+                    whatsappOptIn: true,
+                    whatsappOptInAt: null,
+                    loyaltyProgressCents: previewProgress,
+                    loyaltyRewardsAvailable: 1,
+                    lastPurchaseAt: null,
+                    createdAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
+                    deletedAt: null,
+                  },
+                  loyaltyConfig: {
+                    ...baseConfig,
+                    spendThresholdCents: previewThreshold,
+                    messageTemplate:
+                      messageTemplate.trim().length > 0 ? messageTemplate.trim() : null,
+                  },
+                  formatMoney,
+                  language,
+                  unlockedNow: 1,
+                  redeemedNow: 0,
+                });
+              })()}
+            </pre>
+          </div>
         </div>
 
         <div className="flex justify-end">

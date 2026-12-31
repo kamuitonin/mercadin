@@ -61,6 +61,7 @@ import {
   type UpdateSavedPurchaseInput,
 } from './types.js';
 import {
+  calculateLineTaxCents,
   calculateLineTotalCents,
   calculateWeightedAverageCostCents,
   convertPackageToMilli,
@@ -83,6 +84,8 @@ interface ProductRow {
   min_stock_milli: number;
   is_favorite: number;
   image_url: string | null;
+  is_taxable: number;
+  tax_rate_bps: number;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -131,6 +134,8 @@ interface SaleRow {
   id: string;
   cash_session_id: string;
   customer_id: string | null;
+  subtotal_cents: number;
+  tax_cents: number;
   total_cents: number;
   status: 'completed' | 'voided';
   void_reason: string | null;
@@ -188,6 +193,8 @@ interface SavedPurchaseRow {
   customer_email: string | null;
   customer_phone: string | null;
   notes: string | null;
+  subtotal_cents: number;
+  tax_cents: number;
   total_cents: number;
   status: SavedPurchaseStatus;
   converted_sale_id: string | null;
@@ -207,6 +214,8 @@ interface SavedPurchaseItemRow {
   qty_milli: number;
   unit_price_cents: number;
   line_total_cents: number;
+  tax_rate_bps: number;
+  tax_cents: number;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -222,6 +231,8 @@ interface SaleItemRow {
   unit_price_cents: number;
   unit_cost_cents: number;
   line_total_cents: number;
+  tax_rate_bps: number;
+  tax_cents: number;
   is_loyalty_reward: number;
   created_at: string;
   updated_at: string;
@@ -253,6 +264,8 @@ function mapProduct(row: ProductRow): Product {
     minStockMilli: row.min_stock_milli,
     isFavorite: row.is_favorite === 1,
     imageUrl: row.image_url ?? null,
+    isTaxable: row.is_taxable === 1,
+    taxRateBps: row.tax_rate_bps ?? 0,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at,
@@ -309,6 +322,8 @@ function mapSale(row: SaleRow): Sale {
     id: row.id,
     cashSessionId: row.cash_session_id,
     customerId: row.customer_id ?? null,
+    subtotalCents: row.subtotal_cents ?? row.total_cents,
+    taxCents: row.tax_cents ?? 0,
     totalCents: row.total_cents,
     status: row.status,
     voidReason: row.void_reason,
@@ -372,6 +387,8 @@ function mapSavedPurchase(row: SavedPurchaseRow): SavedPurchase {
     customerEmail: row.customer_email ?? null,
     customerPhone: row.customer_phone ?? null,
     notes: row.notes ?? null,
+    subtotalCents: row.subtotal_cents ?? row.total_cents,
+    taxCents: row.tax_cents ?? 0,
     totalCents: row.total_cents,
     status: row.status,
     convertedSaleId: row.converted_sale_id ?? null,
@@ -393,6 +410,8 @@ function mapSavedPurchaseItem(row: SavedPurchaseItemRow): SavedPurchaseItem {
     qtyMilli: row.qty_milli,
     unitPriceCents: row.unit_price_cents,
     lineTotalCents: row.line_total_cents,
+    taxRateBps: row.tax_rate_bps ?? 0,
+    taxCents: row.tax_cents ?? 0,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at,
@@ -410,6 +429,8 @@ function mapSaleItem(row: SaleItemRow): SaleItem {
     unitPriceCents: row.unit_price_cents,
     unitCostCents: row.unit_cost_cents,
     lineTotalCents: row.line_total_cents,
+    taxRateBps: row.tax_rate_bps ?? 0,
+    taxCents: row.tax_cents ?? 0,
     isLoyaltyReward: row.is_loyalty_reward === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -434,6 +455,13 @@ function mapSalePayment(row: SalePaymentRow): SalePayment {
 function assertInteger(value: number, fieldName: string): void {
   if (!Number.isInteger(value)) {
     throw new Error(`${fieldName} must be an integer`);
+  }
+}
+
+function assertTaxRateBps(value: number): void {
+  assertInteger(value, 'taxRateBps');
+  if (value < 0 || value > 10000) {
+    throw new Error('taxRateBps must be between 0 and 10000');
   }
 }
 
@@ -542,11 +570,17 @@ function normalizeLoyaltyConfig(raw: Partial<LoyaltyConfig> | null | undefined):
         }))
     : [];
 
+  const messageTemplate =
+    typeof raw?.messageTemplate === 'string' && raw.messageTemplate.trim().length > 0
+      ? raw.messageTemplate.trim()
+      : null;
+
   return {
     enabled: Boolean(raw?.enabled),
     spendThresholdCents,
     expirationDays,
     defaultPhoneCountryCode: normalizeOptionalText(raw?.defaultPhoneCountryCode),
+    messageTemplate,
     rewardProducts,
   };
 }
@@ -846,6 +880,8 @@ interface PreparedLineItem {
   qtyMilli: number;
   unitPriceCents: number;
   lineTotalCents: number;
+  taxRateBps: number;
+  taxCents: number;
   isLoyaltyReward: boolean;
 }
 
@@ -859,13 +895,19 @@ interface PreparedPayment {
 async function prepareLineItems(
   tx: DbTransaction,
   items: CreateSaleItemInput[],
-): Promise<{ preparedItems: PreparedLineItem[]; totalCents: number }> {
+): Promise<{
+  preparedItems: PreparedLineItem[];
+  subtotalCents: number;
+  taxCents: number;
+  totalCents: number;
+}> {
   if (items.length === 0) {
     throw new Error('At least one item is required');
   }
 
   const preparedItems: PreparedLineItem[] = [];
-  let totalCents = 0;
+  let subtotalCents = 0;
+  let totalTaxCents = 0;
 
   for (const item of items) {
     assertInteger(item.qtyMilli, 'item.qtyMilli');
@@ -884,17 +926,29 @@ async function prepareLineItems(
     const lineTotalCents = isLoyaltyReward
       ? 0
       : calculateLineTotalCents(item.qtyMilli, product.price_cents);
-    totalCents += lineTotalCents;
+    const isTaxable = !isLoyaltyReward && product.is_taxable === 1 && (product.tax_rate_bps ?? 0) > 0;
+    const taxRateBps = isTaxable ? (product.tax_rate_bps ?? 0) : 0;
+    const taxCents = calculateLineTaxCents(lineTotalCents, isTaxable, taxRateBps);
+
+    subtotalCents += lineTotalCents;
+    totalTaxCents += taxCents;
     preparedItems.push({
       product,
       qtyMilli: item.qtyMilli,
       unitPriceCents,
       lineTotalCents,
+      taxRateBps,
+      taxCents,
       isLoyaltyReward,
     });
   }
 
-  return { preparedItems, totalCents };
+  return {
+    preparedItems,
+    subtotalCents,
+    taxCents: totalTaxCents,
+    totalCents: subtotalCents + totalTaxCents,
+  };
 }
 
 async function prepareSalePayments(
@@ -974,7 +1028,10 @@ async function executeCreateSaleInTx(
     throw new Error('Cash session must be open to create a sale');
   }
 
-  const { preparedItems, totalCents } = await prepareLineItems(tx, input.items);
+  const { preparedItems, subtotalCents, taxCents, totalCents } = await prepareLineItems(
+    tx,
+    input.items,
+  );
   const rewardItems = preparedItems.filter((item) => item.isLoyaltyReward);
   const isStandaloneRewardRedemption =
     totalCents === 0 && preparedItems.length > 0 && rewardItems.length === preparedItems.length;
@@ -1055,16 +1112,18 @@ async function executeCreateSaleInTx(
 
   await tx.execute(
     `INSERT INTO sales (
-       id, cash_session_id, customer_id, total_cents, status, void_reason,
+       id, cash_session_id, customer_id, subtotal_cents, tax_cents, total_cents, status, void_reason,
        customer_name, customer_email, customer_phone, notes,
        review_status, sent_at, sent_via,
        loyalty_earned_cents, loyalty_rewards_unlocked, loyalty_rewards_redeemed,
        created_at, updated_at, deleted_at
-     ) VALUES (?, ?, ?, ?, 'completed', NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, NULL)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, 'completed', NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, NULL)`,
     [
       saleId,
       input.cashSessionId,
       customer?.id ?? null,
+      subtotalCents,
+      taxCents,
       totalCents,
       customerName,
       customerEmail,
@@ -1087,9 +1146,9 @@ async function executeCreateSaleInTx(
     await tx.execute(
       `INSERT INTO sale_items (
          id, sale_id, product_id, product_name, unit, qty_milli,
-         unit_price_cents, unit_cost_cents, line_total_cents, is_loyalty_reward,
-         created_at, updated_at, deleted_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+         unit_price_cents, unit_cost_cents, line_total_cents, tax_rate_bps, tax_cents,
+         is_loyalty_reward, created_at, updated_at, deleted_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
       [
         itemId,
         saleId,
@@ -1100,6 +1159,8 @@ async function executeCreateSaleInTx(
         prep.unitPriceCents,
         prep.product.cost_cents,
         prep.lineTotalCents,
+        prep.taxRateBps,
+        prep.taxCents,
         prep.isLoyaltyReward ? 1 : 0,
         now,
         now,
@@ -1335,12 +1396,17 @@ export function createMercadinService(db: DbAdapter): MercadinService {
       const ean = normalizeEan(input.ean);
       const isFavorite = input.isFavorite ? 1 : 0;
       const imageUrl = normalizeImageUrl(input.imageUrl);
+      const isTaxable = input.isTaxable ? 1 : 0;
+      const taxRateBps = input.taxRateBps !== undefined ? input.taxRateBps : 0;
+      assertTaxRateBps(taxRateBps);
+      const normalizedTaxRateBps = isTaxable === 1 ? taxRateBps : 0;
 
       await db.execute(
         `INSERT INTO products (
            id, name, price_cents, cost_cents, stock_milli, unit, sku, ean,
-           min_stock_milli, is_favorite, image_url, created_at, updated_at, deleted_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+           min_stock_milli, is_favorite, image_url, is_taxable, tax_rate_bps,
+           created_at, updated_at, deleted_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
         [
           id,
           name,
@@ -1353,6 +1419,8 @@ export function createMercadinService(db: DbAdapter): MercadinService {
           minStockMilli,
           isFavorite,
           imageUrl,
+          isTaxable,
+          normalizedTaxRateBps,
           now,
           now,
         ],
@@ -1400,14 +1468,35 @@ export function createMercadinService(db: DbAdapter): MercadinService {
         input.imageUrl !== undefined
           ? normalizeImageUrl(input.imageUrl)
           : existing.image_url ?? null;
+      const isTaxable =
+        input.isTaxable !== undefined ? (input.isTaxable ? 1 : 0) : (existing.is_taxable ?? 0);
+      const taxRateBps =
+        input.taxRateBps !== undefined ? input.taxRateBps : (existing.tax_rate_bps ?? 0);
+      assertTaxRateBps(taxRateBps);
+      const normalizedTaxRateBps = isTaxable === 1 ? taxRateBps : 0;
       const now = new Date().toISOString();
 
       await db.execute(
         `UPDATE products
          SET name = ?, price_cents = ?, cost_cents = ?, unit = ?, sku = ?, ean = ?,
-             min_stock_milli = ?, is_favorite = ?, image_url = ?, updated_at = ?
+             min_stock_milli = ?, is_favorite = ?, image_url = ?, is_taxable = ?,
+             tax_rate_bps = ?, updated_at = ?
          WHERE id = ?`,
-        [name, priceCents, costCents, unit, sku, ean, minStockMilli, isFavorite, imageUrl, now, id],
+        [
+          name,
+          priceCents,
+          costCents,
+          unit,
+          sku,
+          ean,
+          minStockMilli,
+          isFavorite,
+          imageUrl,
+          isTaxable,
+          normalizedTaxRateBps,
+          now,
+          id,
+        ],
       );
 
       const updated = await db.queryOne<ProductRow>('SELECT * FROM products WHERE id = ?', [id]);
@@ -1714,6 +1803,8 @@ export function createMercadinService(db: DbAdapter): MercadinService {
             min_stock_milli: minStockMilli,
             is_favorite: isFavorite,
             image_url: imageUrl,
+            is_taxable: 0,
+            tax_rate_bps: 0,
             created_at: now,
             updated_at: now,
             deleted_at: null,
@@ -2078,6 +2169,8 @@ export function createMercadinService(db: DbAdapter): MercadinService {
             : (saleRow.notes ?? null);
 
         let preparedItems: PreparedLineItem[] | null = null;
+        let nextSubtotalCents = saleRow.subtotal_cents ?? saleRow.total_cents;
+        let nextTaxCents = saleRow.tax_cents ?? 0;
         let nextTotalCents = saleRow.total_cents;
 
         if (input.items !== undefined) {
@@ -2097,6 +2190,8 @@ export function createMercadinService(db: DbAdapter): MercadinService {
           }
           const prepared = await prepareLineItems(tx, input.items);
           preparedItems = prepared.preparedItems;
+          nextSubtotalCents = prepared.subtotalCents;
+          nextTaxCents = prepared.taxCents;
           nextTotalCents = prepared.totalCents;
         }
 
@@ -2175,9 +2270,9 @@ export function createMercadinService(db: DbAdapter): MercadinService {
             await tx.execute(
               `INSERT INTO sale_items (
                  id, sale_id, product_id, product_name, unit, qty_milli,
-                 unit_price_cents, unit_cost_cents, line_total_cents,
+                 unit_price_cents, unit_cost_cents, line_total_cents, tax_rate_bps, tax_cents,
                  created_at, updated_at, deleted_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
               [
                 generateUuidV7(),
                 saleId,
@@ -2188,6 +2283,8 @@ export function createMercadinService(db: DbAdapter): MercadinService {
                 prep.product.price_cents,
                 prep.product.cost_cents,
                 prep.lineTotalCents,
+                prep.taxRateBps,
+                prep.taxCents,
                 now,
                 now,
               ],
@@ -2259,10 +2356,13 @@ export function createMercadinService(db: DbAdapter): MercadinService {
 
         await tx.execute(
           `UPDATE sales
-           SET total_cents = ?, customer_name = ?, customer_email = ?, customer_phone = ?,
+           SET subtotal_cents = ?, tax_cents = ?, total_cents = ?,
+               customer_name = ?, customer_email = ?, customer_phone = ?,
                notes = ?, review_status = ?, updated_at = ?
            WHERE id = ?`,
           [
+            nextSubtotalCents,
+            nextTaxCents,
             nextTotalCents,
             nextCustomerName,
             nextCustomerEmail,
@@ -2552,16 +2652,19 @@ export function createMercadinService(db: DbAdapter): MercadinService {
     // -------------------------------------------------------------------------
     async createSavedPurchase(input: CreateSavedPurchaseInput): Promise<SavedPurchaseWithItems> {
       return db.transaction(async (tx) => {
-        const { preparedItems, totalCents } = await prepareLineItems(tx, input.items);
+        const { preparedItems, subtotalCents, taxCents, totalCents } = await prepareLineItems(
+          tx,
+          input.items,
+        );
         const now = new Date().toISOString();
         const id = generateUuidV7();
 
         await tx.execute(
           `INSERT INTO saved_purchases (
              id, label, customer_name, customer_email, customer_phone, notes,
-             total_cents, status, converted_sale_id, sent_at, sent_via,
+             subtotal_cents, tax_cents, total_cents, status, converted_sale_id, sent_at, sent_via,
              created_at, updated_at, deleted_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', NULL, NULL, NULL, ?, ?, NULL)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', NULL, NULL, NULL, ?, ?, NULL)`,
           [
             id,
             normalizeOptionalText(input.label),
@@ -2569,6 +2672,8 @@ export function createMercadinService(db: DbAdapter): MercadinService {
             normalizeOptionalText(input.customerEmail),
             normalizeOptionalText(input.customerPhone),
             normalizeOptionalText(input.notes),
+            subtotalCents,
+            taxCents,
             totalCents,
             now,
             now,
@@ -2579,8 +2684,9 @@ export function createMercadinService(db: DbAdapter): MercadinService {
           await tx.execute(
             `INSERT INTO saved_purchase_items (
                id, saved_purchase_id, product_id, product_name, unit, qty_milli,
-               unit_price_cents, line_total_cents, created_at, updated_at, deleted_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+               unit_price_cents, line_total_cents, tax_rate_bps, tax_cents,
+               created_at, updated_at, deleted_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
             [
               generateUuidV7(),
               id,
@@ -2590,6 +2696,8 @@ export function createMercadinService(db: DbAdapter): MercadinService {
               prep.qtyMilli,
               prep.product.price_cents,
               prep.lineTotalCents,
+              prep.taxRateBps,
+              prep.taxCents,
               now,
               now,
             ],
@@ -2621,10 +2729,17 @@ export function createMercadinService(db: DbAdapter): MercadinService {
         }
 
         const now = new Date().toISOString();
+        let nextSubtotalCents = existing.subtotal_cents ?? existing.total_cents;
+        let nextTaxCents = existing.tax_cents ?? 0;
         let nextTotalCents = existing.total_cents;
 
         if (input.items !== undefined) {
-          const { preparedItems, totalCents } = await prepareLineItems(tx, input.items);
+          const { preparedItems, subtotalCents, taxCents, totalCents } = await prepareLineItems(
+            tx,
+            input.items,
+          );
+          nextSubtotalCents = subtotalCents;
+          nextTaxCents = taxCents;
           nextTotalCents = totalCents;
 
           await tx.execute(
@@ -2636,8 +2751,9 @@ export function createMercadinService(db: DbAdapter): MercadinService {
             await tx.execute(
               `INSERT INTO saved_purchase_items (
                  id, saved_purchase_id, product_id, product_name, unit, qty_milli,
-                 unit_price_cents, line_total_cents, created_at, updated_at, deleted_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+                 unit_price_cents, line_total_cents, tax_rate_bps, tax_cents,
+                 created_at, updated_at, deleted_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
               [
                 generateUuidV7(),
                 id,
@@ -2647,6 +2763,8 @@ export function createMercadinService(db: DbAdapter): MercadinService {
                 prep.qtyMilli,
                 prep.product.price_cents,
                 prep.lineTotalCents,
+                prep.taxRateBps,
+                prep.taxCents,
                 now,
                 now,
               ],
@@ -2674,7 +2792,7 @@ export function createMercadinService(db: DbAdapter): MercadinService {
         await tx.execute(
           `UPDATE saved_purchases
            SET label = ?, customer_name = ?, customer_email = ?, customer_phone = ?,
-               notes = ?, total_cents = ?, updated_at = ?
+               notes = ?, subtotal_cents = ?, tax_cents = ?, total_cents = ?, updated_at = ?
            WHERE id = ?`,
           [
             nextLabel,
@@ -2682,6 +2800,8 @@ export function createMercadinService(db: DbAdapter): MercadinService {
             nextCustomerEmail,
             nextCustomerPhone,
             nextNotes,
+            nextSubtotalCents,
+            nextTaxCents,
             nextTotalCents,
             now,
             id,

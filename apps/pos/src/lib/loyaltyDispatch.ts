@@ -8,6 +8,23 @@ import {
 
 const WEBHOOK_TIMEOUT_MS = 15_000;
 
+export const LOYALTY_MESSAGE_PLACEHOLDERS = [
+  '{storeName}',
+  '{customerName}',
+  '{progress}',
+  '{threshold}',
+  '{remaining}',
+  '{percent}',
+  '{progressBar}',
+  '{rewards}',
+  '{unlockedNow}',
+  '{redeemedNow}',
+] as const;
+
+export function stripWhatsAppFormatting(text: string): string {
+  return text.replace(/\*([^*\n]+)\*/g, '$1');
+}
+
 export interface LoyaltyWhatsAppMessageParams {
   storeName: string;
   customer: Customer;
@@ -98,6 +115,26 @@ export function formatLoyaltyWhatsAppMessage(params: LoyaltyWhatsAppMessageParam
   const bar = buildLoyaltyProgressBar(progress, threshold, 10);
   const pct = Math.min(100, Math.round((progress / threshold) * 100));
 
+  const customTemplate = loyaltyConfig.messageTemplate?.trim();
+  if (customTemplate && customTemplate.length > 0) {
+    const replacements: Record<string, string> = {
+      '{storeName}': safeStore,
+      '{customerName}': customerLabel,
+      '{progress}': formatMoney(progress),
+      '{threshold}': formatMoney(threshold),
+      '{remaining}': formatMoney(remaining),
+      '{percent}': `${pct}%`,
+      '{progressBar}': bar,
+      '{rewards}': String(available),
+      '{unlockedNow}': String(unlockedNow),
+      '{redeemedNow}': String(redeemedNow),
+    };
+    return customTemplate.replace(
+      /\{(storeName|customerName|progress|threshold|remaining|percent|progressBar|rewards|unlockedNow|redeemedNow)\}/g,
+      (token) => replacements[token] ?? token,
+    );
+  }
+
   const lines: string[] = [];
 
   if (isEn) {
@@ -176,6 +213,17 @@ export function buildLoyaltyWhatsAppUrl(params: BuildLoyaltyWhatsAppUrlParams): 
   const text = formatLoyaltyWhatsAppMessage(params);
   const encoded = encodeURIComponent(text);
   return phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+}
+
+export function buildLoyaltySmsUrl(params: BuildLoyaltyWhatsAppUrlParams): string {
+  const countryCode = inferCountryCode(
+    params.currencyCode,
+    params.loyaltyConfig.defaultPhoneCountryCode,
+  );
+  const phone = formatWhatsAppPhone(params.customer.phone, countryCode);
+  const text = stripWhatsAppFormatting(formatLoyaltyWhatsAppMessage(params));
+  const encoded = encodeURIComponent(text);
+  return phone ? `sms:+${phone}?body=${encoded}` : `sms:?body=${encoded}`;
 }
 
 function validateWebhookUrl(rawUrl: string | null | undefined): string | null {

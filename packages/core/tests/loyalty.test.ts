@@ -32,8 +32,9 @@ describe('@mercadin/core v5 loyalty card & customers CRM', () => {
       const rows = await webDb.query<{ version: number; name: string }>(
         'SELECT version, name FROM schema_migrations ORDER BY version ASC',
       );
-      expect(rows.map((r) => r.version)).toEqual([1, 2, 3, 4, 5]);
+      expect(rows.map((r) => r.version)).toEqual([1, 2, 3, 4, 5, 6]);
       expect(rows[4].name).toBe('loyalty_customers_and_rewards');
+      expect(rows[5].name).toBe('product_and_sale_taxes');
 
       const tables = await webDb.query<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('customers', 'loyalty_ledger') ORDER BY name ASC",
@@ -98,7 +99,7 @@ describe('@mercadin/core v5 loyalty card & customers CRM', () => {
       const versions = await legacyDb.query<{ version: number }>(
         'SELECT version FROM schema_migrations ORDER BY version ASC',
       );
-      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5]);
+      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6]);
 
       const upgraded = createMercadinService(legacyDb);
       const sale = await upgraded.getSaleById('sale-v4');
@@ -666,6 +667,7 @@ describe('@mercadin/core v5 loyalty card & customers CRM', () => {
         spendThresholdCents: 15000,
         expirationDays: 90,
         defaultPhoneCountryCode: ' +1 ',
+        messageTemplate: '  Hi {customerName}! {progress}/{threshold}  ',
         rewardProducts: [{ productId: 'prod-1', qtyMilli: 2000 }],
       },
     });
@@ -674,6 +676,7 @@ describe('@mercadin/core v5 loyalty card & customers CRM', () => {
       spendThresholdCents: 15000,
       expirationDays: 90,
       defaultPhoneCountryCode: '+1',
+      messageTemplate: 'Hi {customerName}! {progress}/{threshold}',
       rewardProducts: [{ productId: 'prod-1', qtyMilli: 2000 }],
     });
 

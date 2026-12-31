@@ -9,6 +9,37 @@ export function calculateLineTotalCents(qtyMilli: number, unitPriceCents: number
 }
 
 /**
+ * Calculates the line tax in integer cents from a pre-tax subtotal in cents and a basis-point rate
+ * (1% = 100 bps, 13% = 1300 bps, 8.25% = 825 bps).
+ * Uses standard half-up rounding to integer cents.
+ */
+export function calculateLineTaxCents(
+  lineSubtotalCents: number,
+  isTaxable: boolean,
+  taxRateBps: number,
+): number {
+  if (!isTaxable || taxRateBps <= 0 || lineSubtotalCents <= 0) {
+    return 0;
+  }
+  return Math.round((lineSubtotalCents * taxRateBps) / 10000);
+}
+
+/**
+ * Formats an integer basis-point tax rate as a percentage string (e.g. 1300 -> "13%", 825 -> "8,25%").
+ */
+export function formatTaxRateBps(taxRateBps: number, locale = 'pt-BR'): string {
+  const percent = taxRateBps / 100;
+  if (Number.isInteger(percent)) {
+    return `${percent}%`;
+  }
+  const formatted = percent.toLocaleString(locale, {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  });
+  return `${formatted}%`;
+}
+
+/**
  * Calculates the weighted average unit cost in integer cents after a stock entry.
  * If current stock is zero or negative, resets cost to the incoming unit cost.
  */

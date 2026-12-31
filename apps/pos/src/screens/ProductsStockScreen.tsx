@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  calculateLineTaxCents,
   calculateWeightedAverageCostCents,
   convertPackageToMilli,
   exportProductsToCsv,
   formatQtyMilli,
+  formatTaxRateBps,
   type MercadinService,
   type Product,
   type ProductUnit,
@@ -30,11 +32,13 @@ import { CsvImportModal } from '../components/CsvImportModal';
 import { CameraScannerModal } from '../components/CameraScannerModal';
 import { useAuth } from '../lib/auth';
 import {
+  bpsToTaxInputValue,
   centsToInputValue,
   formatDateTimeBR,
   milliToInputValue,
   parseBRLToCents,
   parseQtyToMilli,
+  parseTaxPercentToBps,
 } from '../lib/money';
 import { resizeImageFileToDataUrl } from '../lib/image';
 import { useStoreSettings } from '../lib/settings';
@@ -89,6 +93,8 @@ export function ProductsStockScreen({
   const [pMinStock, setPMinStock] = useState('0');
   const [pFav, setPFav] = useState(true);
   const [pImageUrl, setPImageUrl] = useState<string | null>(null);
+  const [pIsTaxable, setPIsTaxable] = useState(false);
+  const [pTaxRate, setPTaxRate] = useState('');
 
   // Stock Entry Modal
   const [entryProduct, setEntryProduct] = useState<Product | null>(null);
@@ -168,6 +174,8 @@ export function ProductsStockScreen({
     setPMinStock('5');
     setPFav(true);
     setPImageUrl(null);
+    setPIsTaxable(false);
+    setPTaxRate('');
   };
 
   const openEditModal = (product: Product) => {
@@ -181,6 +189,8 @@ export function ProductsStockScreen({
     setPMinStock(milliToInputValue(product.minStockMilli));
     setPFav(product.isFavorite);
     setPImageUrl(product.imageUrl ?? null);
+    setPIsTaxable(Boolean(product.isTaxable));
+    setPTaxRate(product.taxRateBps > 0 ? bpsToTaxInputValue(product.taxRateBps) : '');
   };
 
   const handleProductImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -202,6 +212,16 @@ export function ProductsStockScreen({
     const minStockMilli = parseQtyToMilli(pMinStock) ?? 0;
     if (!pName.trim() || priceCents === null) return;
 
+    let taxRateBps = 0;
+    if (pIsTaxable) {
+      const parsedTax = parseTaxPercentToBps(pTaxRate);
+      if (parsedTax === null || parsedTax <= 0) {
+        onNotify(t('stock.taxRateInvalidError'), 'warning');
+        return;
+      }
+      taxRateBps = parsedTax;
+    }
+
     setBusy(true);
     try {
       if (productModal.editing) {
@@ -215,6 +235,8 @@ export function ProductsStockScreen({
           minStockMilli,
           isFavorite: pFav,
           imageUrl: pImageUrl,
+          isTaxable: pIsTaxable,
+          taxRateBps,
         });
       } else {
         await service.createProduct({
@@ -227,6 +249,8 @@ export function ProductsStockScreen({
           minStockMilli,
           isFavorite: pFav,
           imageUrl: pImageUrl,
+          isTaxable: pIsTaxable,
+          taxRateBps,
         });
       }
       setProductModal({ open: false, editing: null });
@@ -510,7 +534,12 @@ export function ProductsStockScreen({
                         {p.unit}
                       </td>
                       <td className="px-4 py-3 text-right font-bold font-mono tabular-nums text-[#181816]">
-                        {formatMoney(p.priceCents)}
+                        <div>{formatMoney(p.priceCents)}</div>
+                        {p.isTaxable && p.taxRateBps > 0 && (
+                          <div className="mt-0.5 text-[11px] font-semibold text-amber-700">
+                            {t('stock.taxBadge', { rate: formatTaxRateBps(p.taxRateBps, locale) })}
+                          </div>
+                        )}
                       </td>
                       {canViewCost && (
                         <td className="px-4 py-3 text-right font-mono tabular-nums text-stone-600">
@@ -838,6 +867,64 @@ export function ProductsStockScreen({
                   />
                 </div>
               </div>
+              <div className="rounded-lg border border-[#E5E3DC] bg-[#F6F5F1]/70 p-3 space-y-2.5">
+                <label className="inline-flex items-center gap-2 text-sm font-semibold text-stone-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pIsTaxable}
+                    onChange={(e) => setPIsTaxable(e.target.checked)}
+                    className="h-4 w-4 rounded border-stone-300 text-brand-600 focus:ring-brand-500"
+                    data-testid="product-form-taxable"
+                  />
+                  {t('stock.taxableLabel')}
+                </label>
+
+                {pIsTaxable && (() => {
+                  const previewPriceCents = parseBRLToCents(pPrice);
+                  const previewTaxBps = parseTaxPercentToBps(pTaxRate);
+                  const previewFinalCents =
+                    previewPriceCents !== null && previewTaxBps !== null && previewTaxBps > 0
+                      ? previewPriceCents +
+                        calculateLineTaxCents(previewPriceCents, true, previewTaxBps)
+                      : null;
+
+                  return (
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:gap-3">
+                      <div className="sm:w-44">
+                        <label className="block text-xs font-bold text-stone-600 mb-1">
+                          {t('stock.taxRateLabel')}
+                        </label>
+                        <div className="relative">
+                          <input
+                            type="text"
+                            required
+                            inputMode="decimal"
+                            value={pTaxRate}
+                            onChange={(e) => setPTaxRate(e.target.value)}
+                            placeholder={t('stock.taxRatePlaceholder')}
+                            className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 pr-8 text-sm font-mono tabular-nums focus:border-brand-500 focus:outline-none"
+                            data-testid="product-form-tax-rate"
+                          />
+                          <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-stone-400">
+                            %
+                          </span>
+                        </div>
+                      </div>
+                      {previewFinalCents !== null && (
+                        <div
+                          className="pb-2 text-xs font-semibold text-stone-600 font-mono tabular-nums"
+                          data-testid="product-form-tax-preview"
+                        >
+                          {t('stock.taxFinalPricePreview', {
+                            price: formatMoney(previewFinalCents),
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+
               <label className="inline-flex items-center gap-2 text-sm font-semibold text-stone-700 cursor-pointer">
                 <input
                   type="checkbox"
