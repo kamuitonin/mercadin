@@ -1,5 +1,5 @@
 import { defineConfig, type Plugin } from 'vite';
-import react from '@vitejs/plugin-react';
+import vue from '@vitejs/plugin-vue';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -31,7 +31,7 @@ function copySqlWasmPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), copySqlWasmPlugin()],
+  plugins: [vue(), copySqlWasmPlugin()],
   optimizeDeps: {
     exclude: ['sql.js'],
   },

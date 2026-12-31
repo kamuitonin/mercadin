@@ -26,11 +26,11 @@
 - [x] T017 Definir tokens de dark mode opcional compatíveis com os 6 presets `brand-*`
 
 ## Fase 3.5 — Migração do Frontend para Vue 3 (Paridade Total)
-- [ ] T018 Criar suíte Playwright E2E de contrato sobre o MVP React atual (PDV, peso, pagamento misto, produtos/CSV/WAC, caixa, clientes/fidelidade, login/PIN, IA)
-- [ ] T019 Criar estrutura Vue 3 (`<script setup>`, TypeScript, Vite, Tailwind, code-splitting) reusando `@mercadin/core`, `@mercadin/auth` e `@mercadin/ai`
-- [ ] T020 Migrar telas de PDV, Produtos/Estoque, Caixa/Resumo Diário com a nova identidade visual
-- [ ] T021 Migrar telas de Clientes/Fidelidade, Controle de Acesso/RBAC/PIN, Entrada por IA e Admin/Temas
-- [ ] T022 Passar 100% da suíte Playwright E2E, Vitest, `typecheck` e `build` no Vue 3 antes do cutover
+- [x] T018 Criar suíte Playwright E2E de contrato sobre o MVP React atual (PDV, peso, pagamento misto, produtos/CSV/WAC, caixa, clientes/fidelidade, login/PIN, IA)
+- [x] T019 Criar estrutura Vue 3 (`<script setup>`, TypeScript, Vite, Tailwind, code-splitting) reusando `@mercadin/core`, `@mercadin/auth` e `@mercadin/ai`
+- [x] T020 Migrar telas de PDV, Produtos/Estoque, Caixa/Resumo Diário com a nova identidade visual
+- [x] T021 Migrar telas de Clientes/Fidelidade, Controle de Acesso/RBAC/PIN, Entrada por IA e Admin/Temas
+- [x] T022 Passar 100% da suíte Playwright E2E, Vitest, `typecheck` e `build` no Vue 3 antes do cutover
 
 ## Fase 4 — Qualidade, Segurança, Backend Agnóstico e CI/CD
 - [ ] T023 Criar `.env.example` completo e documentado (zero segredos reais)

@@ -1,7 +1,7 @@
 /** @type {import('tailwindcss').Config} */
 export default {
   darkMode: ['selector', '[data-theme="dark"]'],
-  content: ['./index.html', './src/**/*.{ts,tsx}'],
+  content: ['./index.html', './src/**/*.{ts,vue}'],
   theme: {
     extend: {
       colors: {
@@ -22,6 +22,7 @@ export default {
           card: 'var(--surface-card)',
           subtle: 'var(--surface-subtle)',
           sidebar: 'var(--surface-sidebar)',
+          toast: 'var(--surface-toast)',
         },
         paper: '#F6F5F1',
         charcoal: '#161614',

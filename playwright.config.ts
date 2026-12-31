@@ -1,13 +1,22 @@
 import { defineConfig, devices } from '@playwright/test';
 
+const targetPkg = process.env.E2E_TARGET_PKG || '@mercadin/pos';
+const port = Number(process.env.E2E_PORT || '4173');
+const baseURL = `http://127.0.0.1:${port}`;
+
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
+  workers: process.env.CI ? 1 : undefined,
+  timeout: 60_000,
+  expect: {
+    timeout: 10_000,
+  },
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
-    baseURL: 'http://127.0.0.1:4173',
+    baseURL,
     trace: 'on-first-retry',
   },
   projects: [
@@ -17,10 +26,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command:
-      'corepack pnpm --filter @mercadin/pos build && corepack pnpm --filter @mercadin/pos preview --host 127.0.0.1 --port 4173',
-    url: 'http://127.0.0.1:4173',
-    reuseExistingServer: !process.env.CI,
+    command: `corepack pnpm --filter ${targetPkg} build && corepack pnpm --filter ${targetPkg} preview --host 127.0.0.1 --port ${port}`,
+    url: baseURL,
+    reuseExistingServer: !process.env.CI && !process.env.E2E_TARGET_PKG,
     timeout: 120_000,
   },
 });
