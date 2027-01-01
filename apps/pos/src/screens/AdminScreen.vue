@@ -40,6 +40,10 @@ import {
 } from '../composables/useStoreSettings';
 import { resizeImageFileToDataUrl } from '../lib/image';
 import {
+  validateExternalHttpUrl,
+  validateSafeWebhookAuthHeader,
+} from '../lib/urlValidation';
+import {
   checkForAppUpdate,
   getCurrentAppVersion,
   isUpdateCheckEnabled,
@@ -141,7 +145,12 @@ const paymentMethods = ref<PaymentMethodConfig[]>(
 const defaultEmail = ref(settings.value.dispatchConfig?.defaultEmail ?? '');
 const defaultPhone = ref(settings.value.dispatchConfig?.defaultPhone ?? '');
 const webhookUrl = ref(settings.value.dispatchConfig?.webhookUrl ?? '');
-const webhookAuthHeader = ref(settings.value.dispatchConfig?.webhookAuthHeader ?? '');
+// Never pre-populate stored webhook secrets into the DOM input
+const webhookAuthHeader = ref('');
+const hasStoredWebhookSecret = ref(
+  Boolean(settings.value.dispatchConfig?.webhookAuthHeader?.trim()),
+);
+const clearStoredWebhookSecret = ref(false);
 const autoSendOnValidate = ref(Boolean(settings.value.dispatchConfig?.autoSendOnValidate));
 const showWebhookSecret = ref(false);
 
@@ -165,7 +174,9 @@ watch(
     defaultEmail.value = s.dispatchConfig?.defaultEmail ?? '';
     defaultPhone.value = s.dispatchConfig?.defaultPhone ?? '';
     webhookUrl.value = s.dispatchConfig?.webhookUrl ?? '';
-    webhookAuthHeader.value = s.dispatchConfig?.webhookAuthHeader ?? '';
+    hasStoredWebhookSecret.value = Boolean(s.dispatchConfig?.webhookAuthHeader?.trim());
+    clearStoredWebhookSecret.value = false;
+    webhookAuthHeader.value = '';
     autoSendOnValidate.value = Boolean(s.dispatchConfig?.autoSendOnValidate);
   },
   { deep: true },
@@ -184,6 +195,7 @@ async function handleLogoUpload(e: Event) {
     const compact = await resizeImageFileToDataUrl(file, {
       maxDimension: 180,
       quality: 0.85,
+      maxBytes: 5 * 1024 * 1024,
     });
     logoDataUrl.value = compact;
   } catch (err) {
@@ -230,6 +242,33 @@ function removeMethod(id: string) {
 async function handleSaveAll() {
   if (!canEditSettings.value) return;
   if (paymentMethods.value.filter((m) => m.enabled).length === 0) return;
+
+  const trimmedWebhookUrl = webhookUrl.value.trim();
+  if (trimmedWebhookUrl) {
+    const urlCheck = validateExternalHttpUrl(trimmedWebhookUrl, { allowLocalhost: false });
+    if (!urlCheck.ok) {
+      emit(
+        'notify',
+        urlCheck.error ?? 'Webhook URL is invalid or points to a blocked internal/private address.',
+        'error',
+      );
+      return;
+    }
+  }
+
+  const trimmedNewAuthHeader = webhookAuthHeader.value.trim();
+  if (trimmedNewAuthHeader) {
+    const headerCheck = validateSafeWebhookAuthHeader(trimmedNewAuthHeader);
+    if (!headerCheck.ok) {
+      emit('notify', headerCheck.error ?? 'Invalid webhook auth header.', 'error');
+      return;
+    }
+  }
+
+  const nextWebhookAuthHeader = clearStoredWebhookSecret.value
+    ? null
+    : trimmedNewAuthHeader || settings.value.dispatchConfig?.webhookAuthHeader || null;
+
   saving.value = true;
   try {
     await updateSettings({
@@ -243,13 +282,15 @@ async function handleSaveAll() {
       language: selectedLang.value,
       paymentMethods: paymentMethods.value.map((m) => ({ ...m })),
       dispatchConfig: {
-        webhookUrl: webhookUrl.value.trim() || null,
-        webhookAuthHeader: webhookAuthHeader.value.trim() || null,
+        webhookUrl: trimmedWebhookUrl || null,
+        webhookAuthHeader: nextWebhookAuthHeader,
         defaultEmail: defaultEmail.value.trim() || null,
         defaultPhone: defaultPhone.value.trim() || null,
         autoSendOnValidate: autoSendOnValidate.value,
       },
     });
+    webhookAuthHeader.value = '';
+    clearStoredWebhookSecret.value = false;
     emit('notify', t('admin.savedToast'), 'success');
   } catch (err) {
     emit('notify', err instanceof Error ? err.message : 'Error', 'error');
@@ -869,10 +910,17 @@ const hasWebhookUrl = computed(() => webhookUrl.value.trim().length > 0);
               <input
                 v-model="webhookAuthHeader"
                 :type="showWebhookSecret ? 'text' : 'password'"
-                autocomplete="off"
-                placeholder="Bearer ••••••••"
+                autocomplete="new-password"
+                :placeholder="
+                  hasStoredWebhookSecret && !clearStoredWebhookSecret
+                    ? language === 'en'
+                      ? '•••••••• (configured — enter to replace)'
+                      : '•••••••• (configurado — digite para substituir)'
+                    : 'Bearer ••••••••'
+                "
                 class="flex-1 min-w-0 rounded-md border border-border-hairline bg-surface-card px-3 py-2 text-sm font-mono text-ink-primary placeholder:text-ink-muted focus:border-[var(--brand-accent)] focus:outline-none"
                 data-testid="admin-dispatch-webhook-auth-input"
+                @input="clearStoredWebhookSecret = false"
               />
               <button
                 type="button"
@@ -893,8 +941,28 @@ const hasWebhookUrl = computed(() => webhookUrl.value.trim().length > 0);
                     : t('admin.dispatchShowSecret')
                 }}
               </button>
+              <button
+                v-if="hasStoredWebhookSecret && !clearStoredWebhookSecret"
+                type="button"
+                class="inline-flex items-center gap-1 rounded-md border border-[var(--status-danger-border)] bg-surface-card px-3 py-2 text-xs font-semibold text-[var(--status-danger-fg)] hover:bg-[var(--status-danger-bg)] transition shrink-0"
+                @click="
+                  clearStoredWebhookSecret = true;
+                  webhookAuthHeader = '';
+                "
+              >
+                {{ t('common.remove') }}
+              </button>
             </div>
-            <p class="mt-1 text-xs text-ink-muted">{{ t('admin.dispatchWebhookAuthHint') }}</p>
+            <p class="mt-1 text-xs text-ink-muted">
+              <template v-if="clearStoredWebhookSecret">
+                {{
+                  language === 'en'
+                    ? 'Stored auth header will be removed on save.'
+                    : 'O cabeçalho salvo será removido ao salvar.'
+                }}
+              </template>
+              <template v-else>{{ t('admin.dispatchWebhookAuthHint') }}</template>
+            </p>
           </div>
 
           <label

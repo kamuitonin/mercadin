@@ -1,4 +1,5 @@
-import readline from 'node:readline';
+import { timingSafeEqual } from 'node:crypto';
+import type { Readable, Writable } from 'node:stream';
 import { getIssue, listIssuesByLabel, type GitHubClientOptions } from './github.js';
 import {
   buildDelegationBrief,
@@ -9,6 +10,15 @@ import {
 export const MCP_SERVER_NAME = '@mercadin/mcp-triage';
 export const MCP_SERVER_VERSION = '0.1.0';
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
+export const MAX_MESSAGE_BYTES = 1024 * 1024; // 1 MiB
+
+export interface StdioServerOptions extends GitHubClientOptions {
+  /** Optional shared secret. When set (or via MCP_TRIAGE_AUTH_TOKEN env), requests must provide matching params._meta.authToken or params.authToken. */
+  authToken?: string;
+  input?: Readable;
+  output?: Writable;
+  maxMessageBytes?: number;
+}
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -92,14 +102,60 @@ function toolJsonResult(payload: unknown) {
   };
 }
 
+function constantTimeTokenMatch(expected: string, candidate: unknown): boolean {
+  if (typeof candidate !== 'string') return false;
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const candidateBuf = Buffer.from(candidate, 'utf8');
+  if (expectedBuf.length !== candidateBuf.length) {
+    // Perform dummy comparison to keep timing uniform.
+    timingSafeEqual(expectedBuf, expectedBuf);
+    return false;
+  }
+  return timingSafeEqual(expectedBuf, candidateBuf);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function extractAuthToken(msg: JsonRpcRequest): unknown {
+  if (!isPlainObject(msg.params)) return undefined;
+  if (isPlainObject(msg.params._meta) && 'authToken' in msg.params._meta) {
+    return msg.params._meta.authToken;
+  }
+  return msg.params.authToken;
+}
+
 export async function handleJsonRpcMessage(
   msg: JsonRpcRequest,
   clientDefaults: GitHubClientOptions = {},
+  authToken?: string,
 ): Promise<JsonRpcResponse | null> {
+  if (!isPlainObject(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+    return {
+      jsonrpc: '2.0',
+      id: isPlainObject(msg) && (typeof msg.id === 'string' || typeof msg.id === 'number') ? msg.id : null,
+      error: { code: -32600, message: 'Invalid Request' },
+    };
+  }
+
   const id = msg.id ?? null;
 
   if (msg.method === 'notifications/initialized') {
     return null;
+  }
+
+  if (msg.method === 'ping') {
+    return { jsonrpc: '2.0', id, result: {} };
+  }
+
+  const expectedToken = (authToken ?? process.env.MCP_TRIAGE_AUTH_TOKEN ?? '').trim();
+  if (expectedToken && !constantTimeTokenMatch(expectedToken, extractAuthToken(msg))) {
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32001, message: 'Unauthorized' },
+    };
   }
 
   if (msg.method === 'initialize') {
@@ -117,17 +173,27 @@ export async function handleJsonRpcMessage(
     };
   }
 
-  if (msg.method === 'ping') {
-    return { jsonrpc: '2.0', id, result: {} };
-  }
-
   if (msg.method === 'tools/list') {
     return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
   }
 
   if (msg.method === 'tools/call') {
+    if (msg.params !== undefined && !isPlainObject(msg.params)) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32602, message: 'Invalid params' },
+      };
+    }
     const params = msg.params ?? {};
     const toolName = String(params.name ?? '');
+    if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32602, message: 'Invalid arguments' },
+      };
+    }
     const args = (params.arguments ?? {}) as Record<string, unknown>;
     const repo = typeof args.repo === 'string' ? args.repo : clientDefaults.repo;
     const opts: GitHubClientOptions = { ...clientDefaults, repo };
@@ -194,28 +260,94 @@ export async function handleJsonRpcMessage(
 }
 
 // shortcut: minimal stdio JSON-RPC 2.0 MCP transport; swap for @modelcontextprotocol/sdk if resources/prompts/SSE are needed later.
-export function startStdioServer(): void {
-  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-  rl.on('line', (line) => {
-    const trimmed = line.trim();
+export function startStdioServer(options: StdioServerOptions = {}): void {
+  const input = options.input ?? process.stdin;
+  const output = options.output ?? process.stdout;
+  const maxBytes = options.maxMessageBytes ?? MAX_MESSAGE_BYTES;
+  const { authToken, input: _input, output: _output, maxMessageBytes: _max, ...clientDefaults } = options;
+
+  let buffer = Buffer.alloc(0);
+  let discardingOversizedLine = false;
+
+  const emit = (payload: JsonRpcResponse): void => {
+    output.write(`${JSON.stringify(payload)}\n`);
+  };
+
+  const processLine = (lineBuf: Buffer): void => {
+    const trimmed = lineBuf.toString('utf8').trim();
     if (!trimmed) return;
     let parsed: JsonRpcRequest;
     try {
       parsed = JSON.parse(trimmed) as JsonRpcRequest;
     } catch {
-      process.stdout.write(
-        `${JSON.stringify({
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32700, message: 'Parse error' },
-        })}\n`,
-      );
+      emit({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32700, message: 'Parse error' },
+      });
       return;
     }
-    void handleJsonRpcMessage(parsed).then((response) => {
+    void handleJsonRpcMessage(parsed, clientDefaults, authToken).then((response) => {
       if (response) {
-        process.stdout.write(`${JSON.stringify(response)}\n`);
+        emit(response);
       }
     });
+  };
+
+  input.on('data', (chunk: Buffer | string) => {
+    let data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+
+    while (data.length > 0) {
+      const nlIndex = data.indexOf(0x0a); // '\n'
+
+      if (discardingOversizedLine) {
+        if (nlIndex === -1) {
+          return;
+        }
+        discardingOversizedLine = false;
+        data = data.subarray(nlIndex + 1);
+        continue;
+      }
+
+      if (nlIndex === -1) {
+        if (buffer.length + data.length > maxBytes) {
+          buffer = Buffer.alloc(0);
+          discardingOversizedLine = true;
+          emit({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32600, message: `Message exceeds maximum allowed size of ${maxBytes} bytes` },
+          });
+          return;
+        }
+        buffer = buffer.length === 0 ? Buffer.from(data) : Buffer.concat([buffer, data]);
+        return;
+      }
+
+      const segment = data.subarray(0, nlIndex);
+      data = data.subarray(nlIndex + 1);
+
+      if (buffer.length + segment.length > maxBytes) {
+        buffer = Buffer.alloc(0);
+        emit({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: `Message exceeds maximum allowed size of ${maxBytes} bytes` },
+        });
+        continue;
+      }
+
+      const fullLine = buffer.length === 0 ? segment : Buffer.concat([buffer, segment]);
+      buffer = Buffer.alloc(0);
+      processLine(fullLine);
+    }
+  });
+
+  input.on('end', () => {
+    if (!discardingOversizedLine && buffer.length > 0) {
+      const remaining = buffer;
+      buffer = Buffer.alloc(0);
+      processLine(remaining);
+    }
   });
 }

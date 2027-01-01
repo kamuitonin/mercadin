@@ -59,6 +59,39 @@ const pin = ref<string>('');
 const submitting = ref<boolean>(false);
 const error = ref<string | null>(null);
 
+// Client-side rate limiting on supervisor override attempts (defense in depth)
+const MAX_OVERRIDE_FAILURES = 5;
+const BASE_OVERRIDE_LOCKOUT_MS = 30_000;
+const MAX_OVERRIDE_LOCKOUT_MS = 15 * 60_000;
+let overrideFailures = 0;
+let overrideLockUntil = 0;
+
+function checkOverrideLockout(): number {
+  const remainingMs = overrideLockUntil - Date.now();
+  return remainingMs > 0 ? Math.ceil(remainingMs / 1000) : 0;
+}
+
+function recordOverrideFailure(): number {
+  overrideFailures += 1;
+  if (overrideFailures >= MAX_OVERRIDE_FAILURES) {
+    const step = Math.min(overrideFailures - MAX_OVERRIDE_FAILURES, 5);
+    overrideLockUntil = Date.now() + Math.min(BASE_OVERRIDE_LOCKOUT_MS * 2 ** step, MAX_OVERRIDE_LOCKOUT_MS);
+    return Math.ceil((overrideLockUntil - Date.now()) / 1000);
+  }
+  return 0;
+}
+
+function resetOverrideFailures(): void {
+  overrideFailures = 0;
+  overrideLockUntil = 0;
+}
+
+function overrideLockoutMessage(seconds: number): string {
+  return language.value === 'en'
+    ? `Too many failed override attempts. Wait ${seconds}s.`
+    : `Muitas tentativas inválidas. Aguarde ${seconds}s.`;
+}
+
 const selectedUser = computed<AuthUser | null>(() =>
   manualEntry.value
     ? null
@@ -111,6 +144,12 @@ function handleSelectSupervisor(userId: string) {
 
 async function handlePinAuthorize(enteredPin: string) {
   if (!authService.value || !selectedUser.value) return;
+  const lockedSec = checkOverrideLockout();
+  if (lockedSec > 0) {
+    error.value = overrideLockoutMessage(lockedSec);
+    pin.value = '';
+    return;
+  }
   submitting.value = true;
   error.value = null;
   try {
@@ -119,9 +158,12 @@ async function handlePinAuthorize(enteredPin: string) {
       pin: enteredPin,
       requiredPermission: props.requiredPermission,
     });
+    resetOverrideFailures();
     emit('authorized', authorizer);
   } catch (err) {
-    error.value = formatAuthError(language.value, err);
+    const waitSec = recordOverrideFailure();
+    error.value =
+      waitSec > 0 ? overrideLockoutMessage(waitSec) : formatAuthError(language.value, err);
     pin.value = '';
   } finally {
     submitting.value = false;
@@ -130,6 +172,11 @@ async function handlePinAuthorize(enteredPin: string) {
 
 async function handlePasswordAuthorize() {
   if (!authService.value) return;
+  const lockedSec = checkOverrideLockout();
+  if (lockedSec > 0) {
+    error.value = overrideLockoutMessage(lockedSec);
+    return;
+  }
   const targetUsername = selectedUser.value ? selectedUser.value.username : username.value.trim();
   if (!targetUsername || !password.value) return;
   submitting.value = true;
@@ -140,9 +187,12 @@ async function handlePasswordAuthorize() {
       password: password.value,
       requiredPermission: props.requiredPermission,
     });
+    resetOverrideFailures();
     emit('authorized', authorizer);
   } catch (err) {
-    error.value = formatAuthError(language.value, err);
+    const waitSec = recordOverrideFailure();
+    error.value =
+      waitSec > 0 ? overrideLockoutMessage(waitSec) : formatAuthError(language.value, err);
     password.value = '';
   } finally {
     submitting.value = false;
@@ -151,31 +201,39 @@ async function handlePasswordAuthorize() {
 
 async function handleBiometryAuthorize() {
   if (!authService.value) return;
+  const lockedSec = checkOverrideLockout();
+  if (lockedSec > 0) {
+    error.value = overrideLockoutMessage(lockedSec);
+    return;
+  }
+  // Require a specific selected supervisor; never aggregate credentials across all users
+  if (!selectedUser.value) {
+    error.value =
+      language.value === 'en'
+        ? 'Select a supervisor before using biometry.'
+        : 'Selecione um supervisor antes de usar biometria.';
+    return;
+  }
   submitting.value = true;
   error.value = null;
   try {
-    let credentialIds: string[] = [];
-    if (selectedUser.value) {
-      const list = await authService.value.listBiometrics(selectedUser.value.id);
-      credentialIds = list.map((b) => b.credentialId);
-    } else {
-      const bioUsers = eligibleUsers.value.filter((u) => u.biometricCount > 0);
-      const nested = await Promise.all(
-        bioUsers.map((u) => authService.value!.listBiometrics(u.id)),
-      );
-      credentialIds = nested.flat().map((b) => b.credentialId);
-    }
+    const list = await authService.value.listBiometrics(selectedUser.value.id);
+    const credentialIds = list.map((b) => b.credentialId);
     if (credentialIds.length === 0) {
       throw new Error('No biometric credentials available');
     }
     const { credentialId } = await authenticateBiometric(credentialIds);
     const authorizer = await authService.value.verifySupervisorOverride({
+      userId: selectedUser.value.id,
       credentialId,
       requiredPermission: props.requiredPermission,
     });
+    resetOverrideFailures();
     emit('authorized', authorizer);
   } catch (err) {
-    error.value = formatAuthError(language.value, err);
+    const waitSec = recordOverrideFailure();
+    error.value =
+      waitSec > 0 ? overrideLockoutMessage(waitSec) : formatAuthError(language.value, err);
   } finally {
     submitting.value = false;
   }

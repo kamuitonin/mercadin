@@ -166,7 +166,7 @@ const startCameraSession = () => {
 
   const handleDetectedCode = async (raw: string) => {
     const code = raw.trim();
-    if (!code || cancelled || processing) return;
+    if (!code || code.length > 500 || cancelled || processing) return;
 
     const now = Date.now();
     if (lastScan.code === code && now - lastScan.time < 1500) return;

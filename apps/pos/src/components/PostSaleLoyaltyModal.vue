@@ -113,6 +113,7 @@ onMounted(() => {
 
   void sendLoyaltyWebhook({
     dispatchConfig: settings.value.dispatchConfig,
+    getCurrentConfig: () => settings.value.dispatchConfig,
     customer: props.customer,
     loyaltyConfig: loyaltyConfig.value,
     storeName: settings.value.storeName,

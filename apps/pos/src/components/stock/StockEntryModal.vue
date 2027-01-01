@@ -54,8 +54,12 @@ watch(
   { immediate: true },
 );
 
+const MAX_SAFE_QTY_MILLI = 1_000_000_000; // 1,000,000 units/kg
+const MAX_SAFE_COST_CENTS = 1_000_000_000; // 10,000,000.00 currency units
+
 const entryPreview = computed(() => {
   let incomingQtyMilli = 0;
+  let boundsError: string | null = null;
   const pkgC = Number(pkgCount.value.replace(',', '.'));
   const uPerPkg = Number(unitsPerPkg.value.replace(',', '.'));
 
@@ -66,21 +70,60 @@ const entryPreview = computed(() => {
     Number.isFinite(uPerPkg) &&
     uPerPkg > 0
   ) {
-    incomingQtyMilli = convertPackageToMilli(pkgC, uPerPkg);
+    const rawQty = convertPackageToMilli(pkgC, uPerPkg);
+    if (!Number.isSafeInteger(rawQty) || rawQty > MAX_SAFE_QTY_MILLI) {
+      boundsError =
+        language.value === 'en'
+          ? 'Quantity exceeds safe maximum limit.'
+          : 'Quantidade excede o limite máximo seguro.';
+    } else {
+      incomingQtyMilli = rawQty;
+    }
   } else if (!usePackageMode.value) {
-    incomingQtyMilli = parseQtyToMilli(directQty.value) ?? 0;
+    const rawQty = parseQtyToMilli(directQty.value) ?? 0;
+    if (!Number.isSafeInteger(rawQty) || rawQty > MAX_SAFE_QTY_MILLI) {
+      boundsError =
+        language.value === 'en'
+          ? 'Quantity exceeds safe maximum limit.'
+          : 'Quantidade excede o limite máximo seguro.';
+    } else {
+      incomingQtyMilli = rawQty;
+    }
   }
 
   const rawCostCents = parseBRLToCents(costInput.value) ?? 0;
-  const unitCostCents =
-    costMode.value === 'unit'
+  if (!Number.isSafeInteger(rawCostCents) || rawCostCents < 0 || rawCostCents > MAX_SAFE_COST_CENTS) {
+    boundsError =
+      language.value === 'en'
+        ? 'Cost exceeds safe maximum limit.'
+        : 'Custo excede o limite máximo seguro.';
+  }
+
+  const unitCostCents = boundsError
+    ? 0
+    : costMode.value === 'unit'
       ? rawCostCents
       : incomingQtyMilli > 0
         ? Math.round((rawCostCents * 1000) / incomingQtyMilli)
         : 0;
 
+  if (!Number.isSafeInteger(unitCostCents) || unitCostCents > MAX_SAFE_COST_CENTS) {
+    boundsError =
+      language.value === 'en'
+        ? 'Calculated unit cost exceeds safe maximum limit.'
+        : 'Custo unitário calculado excede o limite máximo seguro.';
+  }
+
+  const resultingStockMilli = props.product.stockMilli + incomingQtyMilli;
+  if (!Number.isSafeInteger(resultingStockMilli) || resultingStockMilli > MAX_SAFE_QTY_MILLI) {
+    boundsError =
+      language.value === 'en'
+        ? 'Resulting stock exceeds safe maximum limit.'
+        : 'Estoque resultante excede o limite máximo seguro.';
+  }
+
   const newWeightedCostCents =
-    incomingQtyMilli > 0
+    !boundsError && incomingQtyMilli > 0
       ? calculateWeightedAverageCostCents(
           props.product.stockMilli,
           props.product.costCents,
@@ -90,15 +133,16 @@ const entryPreview = computed(() => {
       : props.product.costCents;
 
   return {
-    incomingQtyMilli,
+    incomingQtyMilli: boundsError ? 0 : incomingQtyMilli,
     unitCostCents,
     newWeightedCostCents,
-    resultingStockMilli: props.product.stockMilli + incomingQtyMilli,
+    resultingStockMilli: boundsError ? props.product.stockMilli : resultingStockMilli,
+    boundsError,
   };
 });
 
 const handleSubmit = () => {
-  if (entryPreview.value.incomingQtyMilli <= 0) return;
+  if (entryPreview.value.boundsError || entryPreview.value.incomingQtyMilli <= 0) return;
   emit('confirm', {
     usePackageMode: usePackageMode.value,
     packageCount: Number(pkgCount.value.replace(',', '.')),
@@ -258,6 +302,13 @@ const handleSubmit = () => {
           />
         </div>
 
+        <p
+          v-if="entryPreview.boundsError"
+          class="rounded-md border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3 py-2 text-xs font-medium text-[var(--status-danger-fg)]"
+        >
+          {{ entryPreview.boundsError }}
+        </p>
+
         <div class="rounded-lg border border-border-hairline bg-surface-canvas p-3.5 text-xs space-y-1.5">
           <div class="flex justify-between">
             <span class="text-ink-secondary">{{ t('stock.previewConverted') }}</span>
@@ -306,7 +357,7 @@ const handleSubmit = () => {
         </button>
         <button
           type="submit"
-          :disabled="busy || entryPreview.incomingQtyMilli <= 0"
+          :disabled="busy || Boolean(entryPreview.boundsError) || entryPreview.incomingQtyMilli <= 0"
           class="rounded-lg bg-[var(--brand-accent)] px-5 py-2 text-sm font-bold text-[var(--brand-on-accent)] hover:bg-[var(--brand-accent-hover)] disabled:opacity-50"
           data-testid="confirm-stock-entry-btn"
         >

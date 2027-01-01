@@ -5,6 +5,18 @@ import {
   type StockEntryDraftInput,
   type StockReceiptDraft,
 } from './schemas.js';
+import {
+  assertMaxLength,
+  fetchWithTimeout,
+  MAX_EXTRA_INSTRUCTIONS_LENGTH,
+  MAX_IMAGE_BASE64_LENGTH,
+  MAX_RESPONSE_BYTES,
+  MAX_TEXT_INPUT_LENGTH,
+  readResponseTextWithLimit,
+  sanitizeErrorBody,
+  sanitizeErrorMessage,
+  validateProxyUrl,
+} from './security.js';
 
 export const DEFAULT_AI_PROXY_URL = '/api/v1/ai/extract';
 
@@ -28,8 +40,22 @@ interface ProxyResponseEnvelope {
 export async function extractStockViaProxy(
   options: ExtractStockViaProxyOptions
 ): Promise<ProxyExtractionResult> {
-  const endpoint = options.proxyUrl?.trim() || DEFAULT_AI_PROXY_URL;
+  const rawEndpoint = options.proxyUrl?.trim() || DEFAULT_AI_PROXY_URL;
+  const endpoint = validateProxyUrl(rawEndpoint);
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
+
+  if (options.input.kind === 'text') {
+    assertMaxLength(options.input.text.trim(), MAX_TEXT_INPUT_LENGTH, 'text');
+  } else {
+    assertMaxLength(options.input.imageBase64.trim(), MAX_IMAGE_BASE64_LENGTH, 'imageBase64');
+    if (options.input.extraInstructions) {
+      assertMaxLength(
+        options.input.extraInstructions.trim(),
+        MAX_EXTRA_INSTRUCTIONS_LENGTH,
+        'extraInstructions'
+      );
+    }
+  }
 
   if (typeof fetchFn !== 'function') {
     throw new AiProviderError('No fetch implementation is available in this runtime.');
@@ -37,7 +63,7 @@ export async function extractStockViaProxy(
 
   let response: Response;
   try {
-    response = await fetchFn(endpoint, {
+    response = await fetchWithTimeout(fetchFn, endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -47,17 +73,17 @@ export async function extractStockViaProxy(
   } catch (error) {
     throw new AiProviderError(
       error instanceof Error
-        ? `Network error calling AI proxy: ${error.message}`
+        ? `Network error calling AI proxy: ${sanitizeErrorMessage(error.message)}`
         : 'Network error calling AI proxy',
       { cause: error }
     );
   }
 
-  const responseText = await response.text();
+  const responseText = await readResponseTextWithLimit(response, MAX_RESPONSE_BYTES, 'AI proxy');
   if (!response.ok) {
     throw new AiProviderError(`AI proxy returned HTTP ${response.status}`, {
       status: response.status,
-      providerBody: responseText,
+      providerBody: sanitizeErrorBody(responseText),
     });
   }
 
@@ -66,7 +92,7 @@ export async function extractStockViaProxy(
     envelope = JSON.parse(responseText) as ProxyResponseEnvelope;
   } catch (error) {
     throw new AiValidationError('AI proxy response was not valid JSON.', {
-      rawOutput: responseText,
+      rawOutput: sanitizeErrorBody(responseText),
       cause: error,
     });
   }
@@ -75,7 +101,7 @@ export async function extractStockViaProxy(
   if (!validation.success) {
     throw new AiValidationError('AI proxy draft did not match StockReceiptDraftSchema.', {
       issues: validation.error.issues,
-      rawOutput: responseText,
+      rawOutput: sanitizeErrorBody(responseText),
     });
   }
 

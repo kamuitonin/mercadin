@@ -4,17 +4,9 @@ import { createMercadinService, runMigrations } from '@mercadin/core';
 import { BetterSqlite3Adapter } from '@mercadin/core/node';
 import { loadConfig } from './config.js';
 import { createLogger } from './logger.js';
+import { restoreLatestSnapshotIfEnabled } from './restore.js';
 import { createApiServer } from './server.js';
 import { createSnapshotStorage } from './storage/index.js';
-
-async function fileExists(targetPath: string): Promise<boolean> {
-  try {
-    await fs.access(targetPath);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -22,19 +14,23 @@ async function main(): Promise<void> {
   const storage = createSnapshotStorage(config);
   const isFileDb = config.databasePath !== ':memory:';
 
+  if (config.trustProxy && !process.env.TRUST_PROXY_HOPS) {
+    logger.warn('trust_proxy_default_hops', {
+      trustProxyHops: config.trustProxyHops,
+      message: 'TRUST_PROXY is enabled without explicit TRUST_PROXY_HOPS; defaulting to 1 trusted proxy hop.',
+    });
+  }
+
+  if (config.snapshotSigningKey && config.snapshotSigningKey.length < 32) {
+    logger.warn('snapshot_signing_key_short', {
+      length: config.snapshotSigningKey.length,
+      message: 'SNAPSHOT_SIGNING_KEY should be at least 32 characters long.',
+    });
+  }
+
   if (isFileDb) {
     await fs.mkdir(path.dirname(path.resolve(config.databasePath)), { recursive: true });
-    if (!(await fileExists(config.databasePath)) && storage.name !== 'none') {
-      const latest = await storage.loadLatestSnapshot();
-      if (latest) {
-        await fs.writeFile(config.databasePath, latest.data);
-        logger.info('snapshot_restored', {
-          id: latest.meta.id,
-          sizeBytes: latest.meta.sizeBytes,
-          storage: storage.name,
-        });
-      }
-    }
+    await restoreLatestSnapshotIfEnabled({ config, storage, logger });
   }
 
   const db = new BetterSqlite3Adapter(config.databasePath);

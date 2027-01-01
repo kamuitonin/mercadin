@@ -32,6 +32,8 @@ const getCurrentActor = (): AuthActor | null => {
     username: user.username,
     displayName: user.displayName,
     role: user.role,
+    isActive: user.isActive,
+    sessionVersion: user.sessionVersion,
   };
 };
 

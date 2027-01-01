@@ -39,6 +39,7 @@ export const ApiConfigSchema = z.object({
   STATIC_DIR: OptionalString,
   CORS_ORIGINS: CsvOrigins,
   TRUST_PROXY: BooleanFromEnv,
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(1).max(16).default(1),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60_000),
   RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(120),
   RATE_LIMIT_SENSITIVE_MAX: z.coerce.number().int().min(1).default(20),
@@ -46,6 +47,8 @@ export const ApiConfigSchema = z.object({
   SNAPSHOT_STORAGE: z.enum(['local', 'none', 'gcs', 's3']).default('local'),
   SNAPSHOT_LOCAL_DIR: z.string().min(1).default('./data/snapshots'),
   SNAPSHOT_INTERVAL_MS: z.coerce.number().int().min(0).default(0),
+  SNAPSHOT_AUTO_RESTORE: BooleanFromEnv,
+  SNAPSHOT_SIGNING_KEY: OptionalString,
   SNAPSHOT_GCS_BUCKET: OptionalString,
   SNAPSHOT_GCS_PREFIX: z.string().default('mercadin/snapshots'),
   SNAPSHOT_S3_BUCKET: OptionalString,
@@ -56,6 +59,8 @@ export const ApiConfigSchema = z.object({
   GEMINI_API_KEY: OptionalString,
   GEMINI_MODEL: z.string().trim().min(1).default('gemini-2.5-flash-lite'),
   AI_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(15),
+  AI_PROXY_REQUIRE_AUTH: BooleanFromEnv,
+  AI_DAILY_QUOTA_MAX: z.coerce.number().int().min(1).default(500),
   GITHUB_ISSUES_TOKEN: OptionalString,
   GITHUB_ISSUES_REPO: OptionalString,
   FEATURE_REQUEST_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(5),
@@ -73,6 +78,7 @@ export interface ApiConfig {
   staticDir: string | null;
   corsOrigins: string[];
   trustProxy: boolean;
+  trustProxyHops: number;
   rateLimitWindowMs: number;
   rateLimitMax: number;
   rateLimitSensitiveMax: number;
@@ -80,6 +86,8 @@ export interface ApiConfig {
   snapshotStorage: SnapshotStorageKind;
   snapshotLocalDir: string;
   snapshotIntervalMs: number;
+  snapshotAutoRestore: boolean;
+  snapshotSigningKey: string | null;
   snapshotGcsBucket: string | null;
   snapshotGcsPrefix: string;
   snapshotS3Bucket: string | null;
@@ -90,6 +98,8 @@ export interface ApiConfig {
   geminiApiKey: string | null;
   geminiModel: string;
   aiRateLimitMax: number;
+  aiProxyRequireAuth: boolean;
+  aiDailyQuotaMax: number;
   githubIssuesToken: string | null;
   githubIssuesRepo: string | null;
   featureRequestRateLimitMax: number;
@@ -106,6 +116,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     staticDir: parsed.STATIC_DIR,
     corsOrigins: parsed.CORS_ORIGINS,
     trustProxy: parsed.TRUST_PROXY,
+    trustProxyHops: parsed.TRUST_PROXY_HOPS,
     rateLimitWindowMs: parsed.RATE_LIMIT_WINDOW_MS,
     rateLimitMax: parsed.RATE_LIMIT_MAX,
     rateLimitSensitiveMax: parsed.RATE_LIMIT_SENSITIVE_MAX,
@@ -113,6 +124,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     snapshotStorage: parsed.SNAPSHOT_STORAGE,
     snapshotLocalDir: parsed.SNAPSHOT_LOCAL_DIR,
     snapshotIntervalMs: parsed.SNAPSHOT_INTERVAL_MS,
+    snapshotAutoRestore: parsed.SNAPSHOT_AUTO_RESTORE,
+    snapshotSigningKey: parsed.SNAPSHOT_SIGNING_KEY,
     snapshotGcsBucket: parsed.SNAPSHOT_GCS_BUCKET,
     snapshotGcsPrefix: parsed.SNAPSHOT_GCS_PREFIX,
     snapshotS3Bucket: parsed.SNAPSHOT_S3_BUCKET,
@@ -123,6 +136,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     geminiApiKey: parsed.GEMINI_API_KEY,
     geminiModel: parsed.GEMINI_MODEL,
     aiRateLimitMax: parsed.AI_RATE_LIMIT_MAX,
+    aiProxyRequireAuth: parsed.AI_PROXY_REQUIRE_AUTH,
+    aiDailyQuotaMax: parsed.AI_DAILY_QUOTA_MAX,
     githubIssuesToken: parsed.GITHUB_ISSUES_TOKEN,
     githubIssuesRepo: parsed.GITHUB_ISSUES_REPO,
     featureRequestRateLimitMax: parsed.FEATURE_REQUEST_RATE_LIMIT_MAX,

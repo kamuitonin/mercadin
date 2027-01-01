@@ -2,7 +2,9 @@ import { generateUuidV7, type DbAdapter, type DbTransaction, type SqlValue } fro
 import {
   generateRecoveryCode,
   hashSecret,
+  needsRehash,
   normalizeRecoveryCode,
+  sha256Hex,
   verifySecret,
 } from './crypto.js';
 import {
@@ -18,6 +20,7 @@ import {
   type AuthConfig,
   type AuthService,
   type AuthUser,
+  type BiometricOperation,
   type CreateUserInput,
   type EnableAuthInput,
   type EnableAuthResult,
@@ -25,6 +28,7 @@ import {
   type Permission,
   type RecordAuditLogInput,
   type RecoverOwnerPasswordResult,
+  type RegisterBiometricOptions,
   type RolePermissionsMap,
   type UpdateAuthSettingsInput,
   type UpdateUserInput,
@@ -55,6 +59,7 @@ interface UserRow {
   last_login_at: string | null;
   created_at: string;
   updated_at: string;
+  session_version?: number;
   biometric_count?: number;
 }
 
@@ -65,6 +70,16 @@ interface BiometricRow {
   label: string;
   created_at: string;
   last_used_at: string | null;
+  allowed_operations?: string;
+}
+
+interface RateLimitRow {
+  scope: string;
+  target_key: string;
+  failed_attempts: number;
+  window_started_at: string;
+  locked_until: string | null;
+  updated_at: string;
 }
 
 interface AuditLogRow {
@@ -82,14 +97,31 @@ interface AuditLogRow {
 }
 
 const VALID_ROLES: ReadonlySet<UserRole> = new Set<UserRole>(['owner', 'manager', 'staff']);
+const VALID_BIOMETRIC_OPERATIONS: ReadonlySet<BiometricOperation> = new Set<BiometricOperation>([
+  'login',
+  'supervisor_override',
+]);
+const DEFAULT_BIOMETRIC_OPERATIONS: readonly BiometricOperation[] = [
+  'login',
+  'supervisor_override',
+];
 const PERMISSION_ORDER = new Map<Permission, number>(
   ALL_PERMISSIONS.map((p, idx) => [p.key, idx]),
 );
 const PIN_REGEX = /^\d{4,6}$/;
+const AUDIT_ACTION_REGEX = /^[a-z][a-z0-9_.-]{1,63}$/;
 const MIN_PASSWORD_LENGTH = 6;
 const DEFAULT_AUDIT_LIMIT = 50;
 const MAX_AUDIT_LIMIT = 500;
+const MAX_AUDIT_EXPORT_LIMIT = 5000;
+const MAX_AUDIT_STRING_LEN = 128;
+const MAX_AUDIT_ENTITY_TYPE_LEN = 64;
+const MAX_AUDIT_METADATA_BYTES = 16_384;
 const MAX_AUTO_LOCK_MINUTES = 1440;
+const MAX_FAILED_ATTEMPTS = 5;
+const RATE_LIMIT_WINDOW_MS = 15 * 60_000;
+const LOCKOUT_DURATION_MS = 15 * 60_000;
+const RATE_LIMIT_ERROR_MESSAGE = 'Too many failed attempts. Please try again later.';
 
 const AUDIT_CSV_HEADERS = [
   'id',
@@ -117,7 +149,41 @@ function mapAuthUser(row: UserRow): AuthUser {
     lastLoginAt: row.last_login_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    sessionVersion: Number(row.session_version ?? 1),
   };
+}
+
+function parseAllowedOperations(raw: string | undefined | null): BiometricOperation[] {
+  if (!raw) return [...DEFAULT_BIOMETRIC_OPERATIONS];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_BIOMETRIC_OPERATIONS];
+    const ops = parsed.filter((op): op is BiometricOperation =>
+      typeof op === 'string' && VALID_BIOMETRIC_OPERATIONS.has(op as BiometricOperation),
+    );
+    return ops.length > 0 ? Array.from(new Set(ops)) : [...DEFAULT_BIOMETRIC_OPERATIONS];
+  } catch {
+    return [...DEFAULT_BIOMETRIC_OPERATIONS];
+  }
+}
+
+function validateAllowedOperations(
+  ops: BiometricOperation[] | undefined,
+): BiometricOperation[] {
+  if (ops === undefined) return [...DEFAULT_BIOMETRIC_OPERATIONS];
+  if (!Array.isArray(ops) || ops.length === 0) {
+    throw new Error('At least one biometric operation must be specified');
+  }
+  const deduped: BiometricOperation[] = [];
+  for (const op of ops) {
+    if (!VALID_BIOMETRIC_OPERATIONS.has(op)) {
+      throw new Error(`Invalid biometric operation: ${String(op)}`);
+    }
+    if (!deduped.includes(op)) {
+      deduped.push(op);
+    }
+  }
+  return deduped;
 }
 
 function mapBiometric(row: BiometricRow): UserBiometric {
@@ -128,6 +194,7 @@ function mapBiometric(row: BiometricRow): UserBiometric {
     label: row.label,
     createdAt: row.created_at,
     lastUsedAt: row.last_used_at ?? null,
+    allowedOperations: parseAllowedOperations(row.allowed_operations),
   };
 }
 
@@ -213,13 +280,46 @@ function escapeCsvCell(value: string | null | undefined): string {
   return str;
 }
 
+function validateAuditLogInput(entry: RecordAuditLogInput): string | null {
+  if (typeof entry.action !== 'string' || !AUDIT_ACTION_REGEX.test(entry.action)) {
+    throw new Error('Invalid audit log action');
+  }
+  if (
+    entry.actorRole !== undefined &&
+    entry.actorRole !== null &&
+    !VALID_ROLES.has(entry.actorRole)
+  ) {
+    throw new Error(`Invalid audit log actorRole: ${String(entry.actorRole)}`);
+  }
+  if (entry.actorUsername && entry.actorUsername.length > MAX_AUDIT_STRING_LEN) {
+    throw new Error('Audit log actorUsername exceeds maximum length');
+  }
+  if (entry.authorizerUsername && entry.authorizerUsername.length > MAX_AUDIT_STRING_LEN) {
+    throw new Error('Audit log authorizerUsername exceeds maximum length');
+  }
+  if (entry.entityType && entry.entityType.length > MAX_AUDIT_ENTITY_TYPE_LEN) {
+    throw new Error('Audit log entityType exceeds maximum length');
+  }
+  if (entry.entityId && entry.entityId.length > MAX_AUDIT_STRING_LEN) {
+    throw new Error('Audit log entityId exceeds maximum length');
+  }
+  const metadataJson = serializeMetadata(entry.metadata);
+  if (metadataJson !== null) {
+    const byteLen = new TextEncoder().encode(metadataJson).byteLength;
+    if (byteLen > MAX_AUDIT_METADATA_BYTES) {
+      throw new Error('Audit log metadata exceeds maximum size');
+    }
+  }
+  return metadataJson;
+}
+
 async function insertAuditLog(
   tx: DbTransaction,
   entry: RecordAuditLogInput,
 ): Promise<AuditLogEntry> {
+  const metadataJson = validateAuditLogInput(entry);
   const id = generateUuidV7();
   const createdAt = new Date().toISOString();
-  const metadataJson = serializeMetadata(entry.metadata);
 
   await tx.execute(
     `INSERT INTO audit_logs (
@@ -369,27 +469,133 @@ function buildAuditFilterQuery(filter: AuditLogFilter = {}): {
 }
 
 export function createAuthService(db: DbAdapter): AuthService {
+  async function assertNotRateLimited(
+    tx: DbTransaction,
+    scope: string,
+    targetKey: string,
+  ): Promise<void> {
+    const row = await tx.queryOne<RateLimitRow>(
+      'SELECT * FROM auth_rate_limits WHERE scope = ? AND target_key = ?',
+      [scope, targetKey],
+    );
+    if (!row || !row.locked_until) return;
+    const lockedUntilMs = Date.parse(row.locked_until);
+    if (Number.isFinite(lockedUntilMs) && lockedUntilMs > Date.now()) {
+      throw new Error(RATE_LIMIT_ERROR_MESSAGE);
+    }
+  }
+
+  async function recordFailedAttempt(
+    tx: DbTransaction,
+    scope: string,
+    targetKey: string,
+  ): Promise<boolean> {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const row = await tx.queryOne<RateLimitRow>(
+      'SELECT * FROM auth_rate_limits WHERE scope = ? AND target_key = ?',
+      [scope, targetKey],
+    );
+
+    let failedAttempts = 1;
+    let windowStartedAt = nowIso;
+    if (row) {
+      const windowStartMs = Date.parse(row.window_started_at);
+      const lockedUntilMs = row.locked_until ? Date.parse(row.locked_until) : NaN;
+      const lockExpired = Number.isFinite(lockedUntilMs) && lockedUntilMs <= nowMs;
+      if (
+        !lockExpired &&
+        Number.isFinite(windowStartMs) &&
+        nowMs - windowStartMs < RATE_LIMIT_WINDOW_MS
+      ) {
+        failedAttempts = row.failed_attempts + 1;
+        windowStartedAt = row.window_started_at;
+      }
+    }
+
+    const locked = failedAttempts >= MAX_FAILED_ATTEMPTS;
+    const lockedUntil = locked ? new Date(nowMs + LOCKOUT_DURATION_MS).toISOString() : null;
+
+    await tx.execute(
+      `INSERT INTO auth_rate_limits (scope, target_key, failed_attempts, window_started_at, locked_until, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(scope, target_key) DO UPDATE SET
+         failed_attempts = excluded.failed_attempts,
+         window_started_at = excluded.window_started_at,
+         locked_until = excluded.locked_until,
+         updated_at = excluded.updated_at`,
+      [scope, targetKey, failedAttempts, windowStartedAt, lockedUntil, nowIso],
+    );
+
+    return locked;
+  }
+
+  async function clearRateLimit(
+    tx: DbTransaction,
+    scope: string,
+    targetKey: string,
+  ): Promise<void> {
+    await tx.execute('DELETE FROM auth_rate_limits WHERE scope = ? AND target_key = ?', [
+      scope,
+      targetKey,
+    ]);
+  }
+
+  async function resolveLiveActor(
+    tx: DbTransaction,
+    actor: AuthActor,
+  ): Promise<UserRow | null> {
+    if (!actor || !actor.id || actor.isActive === false || !VALID_ROLES.has(actor.role)) {
+      return null;
+    }
+    const row = await loadUserRowById(tx, actor.id);
+    if (!row || row.is_active !== 1) {
+      return null;
+    }
+    if (
+      actor.sessionVersion !== undefined &&
+      Number(row.session_version ?? 1) !== actor.sessionVersion
+    ) {
+      return null;
+    }
+    return row;
+  }
+
   async function requireActorPermission(
     tx: DbTransaction,
     actor: AuthActor,
     permission: Permission,
-  ): Promise<void> {
+  ): Promise<UserRow> {
     if (!actor || !VALID_ROLES.has(actor.role)) {
       throw new PermissionDeniedError('Authentication required', permission, null);
     }
-    const allowed = await checkHasPermission(tx, actor.role, permission);
-    if (!allowed) {
+    const liveRow = await resolveLiveActor(tx, actor);
+    if (!liveRow) {
       throw new PermissionDeniedError(
-        `Permission denied: ${permission}`,
+        'Session invalid or inactive',
         permission,
         actor.role,
       );
     }
+    const allowed = await checkHasPermission(tx, liveRow.role, permission);
+    if (!allowed) {
+      throw new PermissionDeniedError(
+        `Permission denied: ${permission}`,
+        permission,
+        liveRow.role,
+      );
+    }
+    return liveRow;
   }
 
   return {
     async getAuthConfig(): Promise<AuthConfig> {
       return readAuthConfig(db);
+    },
+
+    async verifyActorSession(actor: AuthActor): Promise<AuthUser | null> {
+      const liveRow = await resolveLiveActor(db, actor);
+      return liveRow ? mapAuthUser(liveRow) : null;
     },
 
     async enableAuth(input: EnableAuthInput): Promise<EnableAuthResult> {
@@ -404,8 +610,12 @@ export function createAuthService(db: DbAdapter): AuthService {
       );
 
       if ((existingOwnerCount?.cnt ?? 0) > 0) {
+        const rateKey = username.toLowerCase();
+        await assertNotRateLimited(db, 'enable_auth', rateKey);
+
         const existingOwner = await loadUserRowByUsername(db, username);
         if (!existingOwner || existingOwner.role !== 'owner' || existingOwner.is_active !== 1) {
+          await recordFailedAttempt(db, 'enable_auth', rateKey);
           throw new Error('Invalid owner credentials');
         }
         const ok = await verifySecret(
@@ -414,6 +624,7 @@ export function createAuthService(db: DbAdapter): AuthService {
           existingOwner.password_salt,
         );
         if (!ok) {
+          const locked = await recordFailedAttempt(db, 'enable_auth', rateKey);
           await insertAuditLog(db, {
             actorUserId: existingOwner.id,
             actorUsername: existingOwner.username,
@@ -421,9 +632,9 @@ export function createAuthService(db: DbAdapter): AuthService {
             action: 'auth.enable_failed',
             entityType: 'auth_config',
             entityId: '1',
-            metadata: { reason: 'invalid_password' },
+            metadata: { reason: 'invalid_password', ...(locked ? { rateLimited: true } : {}) },
           });
-          throw new Error('Invalid owner credentials');
+          throw new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Invalid owner credentials');
         }
 
         const recoveryCode = generateRecoveryCode();
@@ -431,6 +642,7 @@ export function createAuthService(db: DbAdapter): AuthService {
         const now = new Date().toISOString();
 
         const owner = await db.transaction(async (tx) => {
+          await clearRateLimit(tx, 'enable_auth', rateKey);
           await seedDefaultPermissionsIfMissing(tx);
           await tx.execute(
             `INSERT INTO auth_config (id, enabled, auto_lock_minutes, recovery_code_hash, recovery_code_salt, updated_at)
@@ -532,7 +744,7 @@ export function createAuthService(db: DbAdapter): AuthService {
         );
       }
 
-      const ownerRow = await loadUserRowById(db, actor.id);
+      const ownerRow = await resolveLiveActor(db, actor);
       if (!ownerRow || ownerRow.role !== 'owner' || ownerRow.is_active !== 1) {
         throw new PermissionDeniedError(
           'Active owner account required',
@@ -541,8 +753,11 @@ export function createAuthService(db: DbAdapter): AuthService {
         );
       }
 
+      await assertNotRateLimited(db, 'disable_auth', ownerRow.id);
+
       const ok = await verifySecret(password, ownerRow.password_hash, ownerRow.password_salt);
       if (!ok) {
+        const locked = await recordFailedAttempt(db, 'disable_auth', ownerRow.id);
         await insertAuditLog(db, {
           actorUserId: ownerRow.id,
           actorUsername: ownerRow.username,
@@ -550,13 +765,14 @@ export function createAuthService(db: DbAdapter): AuthService {
           action: 'auth.disable_failed',
           entityType: 'auth_config',
           entityId: '1',
-          metadata: { reason: 'invalid_password' },
+          metadata: { reason: 'invalid_password', ...(locked ? { rateLimited: true } : {}) },
         });
-        throw new Error('Invalid password');
+        throw new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Invalid password');
       }
 
       const now = new Date().toISOString();
       return db.transaction(async (tx) => {
+        await clearRateLimit(tx, 'disable_auth', ownerRow.id);
         await tx.execute(
           `INSERT INTO auth_config (id, enabled, auto_lock_minutes, recovery_code_hash, recovery_code_salt, updated_at)
            VALUES (1, 0, 0, NULL, NULL, ?)
@@ -586,6 +802,14 @@ export function createAuthService(db: DbAdapter): AuthService {
           'Only an owner can update authentication settings',
           'admin.settings',
           actor?.role ?? null,
+        );
+      }
+      const liveOwner = await resolveLiveActor(db, actor);
+      if (!liveOwner || liveOwner.role !== 'owner') {
+        throw new PermissionDeniedError(
+          'Active owner account required',
+          'admin.settings',
+          actor.role,
         );
       }
 
@@ -631,9 +855,13 @@ export function createAuthService(db: DbAdapter): AuthService {
 
     async loginWithPassword(username: string, password: string): Promise<AuthUser> {
       const trimmedUsername = username.trim();
+      const rateKey = trimmedUsername.toLowerCase();
+      await assertNotRateLimited(db, 'login_password', rateKey);
+
       const row = await loadUserRowByUsername(db, trimmedUsername);
 
       if (!row || row.is_active !== 1) {
+        const locked = await recordFailedAttempt(db, 'login_password', rateKey);
         await insertAuditLog(db, {
           actorUserId: row?.id ?? null,
           actorUsername: row?.username ?? trimmedUsername,
@@ -644,13 +872,15 @@ export function createAuthService(db: DbAdapter): AuthService {
           metadata: {
             method: 'password',
             reason: !row ? 'user_not_found' : 'inactive_user',
+            ...(locked ? { rateLimited: true } : {}),
           },
         });
-        throw new Error('Invalid username or password');
+        throw new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Invalid username or password');
       }
 
       const ok = await verifySecret(password, row.password_hash, row.password_salt);
       if (!ok) {
+        const locked = await recordFailedAttempt(db, 'login_password', rateKey);
         await insertAuditLog(db, {
           actorUserId: row.id,
           actorUsername: row.username,
@@ -658,18 +888,31 @@ export function createAuthService(db: DbAdapter): AuthService {
           action: 'auth.login_failed',
           entityType: 'user',
           entityId: row.id,
-          metadata: { method: 'password', reason: 'invalid_password' },
+          metadata: {
+            method: 'password',
+            reason: 'invalid_password',
+            ...(locked ? { rateLimited: true } : {}),
+          },
         });
-        throw new Error('Invalid username or password');
+        throw new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Invalid username or password');
       }
 
+      const upgraded = needsRehash(row.password_hash) ? await hashSecret(password) : null;
       const now = new Date().toISOString();
       return db.transaction(async (tx) => {
-        await tx.execute('UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?', [
-          now,
-          now,
-          row.id,
-        ]);
+        const res = upgraded
+          ? await tx.execute(
+              'UPDATE users SET last_login_at = ?, updated_at = ?, password_hash = ?, password_salt = ? WHERE id = ? AND is_active = 1',
+              [now, now, upgraded.hash, upgraded.salt, row.id],
+            )
+          : await tx.execute(
+              'UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ? AND is_active = 1',
+              [now, now, row.id],
+            );
+        if (res.changes !== 1) {
+          throw new Error('Invalid username or password');
+        }
+        await clearRateLimit(tx, 'login_password', rateKey);
         await insertAuditLog(tx, {
           actorUserId: row.id,
           actorUsername: row.username,
@@ -686,9 +929,12 @@ export function createAuthService(db: DbAdapter): AuthService {
 
     async loginWithPin(userId: string, pin: string): Promise<AuthUser> {
       const validPin = validatePin(pin);
+      await assertNotRateLimited(db, 'login_pin', userId);
+
       const row = await loadUserRowById(db, userId);
 
       if (!row || row.is_active !== 1 || !row.pin_hash || !row.pin_salt) {
+        const locked = await recordFailedAttempt(db, 'login_pin', userId);
         await insertAuditLog(db, {
           actorUserId: row?.id ?? null,
           actorUsername: row?.username ?? null,
@@ -703,13 +949,15 @@ export function createAuthService(db: DbAdapter): AuthService {
               : row.is_active !== 1
                 ? 'inactive_user'
                 : 'pin_not_configured',
+            ...(locked ? { rateLimited: true } : {}),
           },
         });
-        throw new Error('Invalid PIN');
+        throw new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Invalid PIN');
       }
 
       const ok = await verifySecret(validPin, row.pin_hash, row.pin_salt);
       if (!ok) {
+        const locked = await recordFailedAttempt(db, 'login_pin', userId);
         await insertAuditLog(db, {
           actorUserId: row.id,
           actorUsername: row.username,
@@ -717,18 +965,31 @@ export function createAuthService(db: DbAdapter): AuthService {
           action: 'auth.login_failed',
           entityType: 'user',
           entityId: row.id,
-          metadata: { method: 'pin', reason: 'invalid_pin' },
+          metadata: {
+            method: 'pin',
+            reason: 'invalid_pin',
+            ...(locked ? { rateLimited: true } : {}),
+          },
         });
-        throw new Error('Invalid PIN');
+        throw new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Invalid PIN');
       }
 
+      const upgraded = needsRehash(row.pin_hash) ? await hashSecret(validPin) : null;
       const now = new Date().toISOString();
       return db.transaction(async (tx) => {
-        await tx.execute('UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?', [
-          now,
-          now,
-          row.id,
-        ]);
+        const res = upgraded
+          ? await tx.execute(
+              'UPDATE users SET last_login_at = ?, updated_at = ?, pin_hash = ?, pin_salt = ? WHERE id = ? AND is_active = 1',
+              [now, now, upgraded.hash, upgraded.salt, row.id],
+            )
+          : await tx.execute(
+              'UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ? AND is_active = 1',
+              [now, now, row.id],
+            );
+        if (res.changes !== 1) {
+          throw new Error('Invalid PIN');
+        }
+        await clearRateLimit(tx, 'login_pin', userId);
         await insertAuditLog(tx, {
           actorUserId: row.id,
           actorUsername: row.username,
@@ -749,44 +1010,66 @@ export function createAuthService(db: DbAdapter): AuthService {
         throw new Error('Biometric credentialId is required');
       }
 
+      const credRateKey = await sha256Hex(trimmedId);
+      await assertNotRateLimited(db, 'login_biometric', credRateKey);
+
       const bio = await db.queryOne<BiometricRow>(
         'SELECT * FROM user_biometrics WHERE credential_id = ?',
         [trimmedId],
       );
       if (!bio) {
+        await assertNotRateLimited(db, 'login_biometric', 'unknown');
+        const locked = await recordFailedAttempt(db, 'login_biometric', 'unknown');
+        await recordFailedAttempt(db, 'login_biometric', credRateKey);
         await insertAuditLog(db, {
           action: 'auth.login_failed',
           entityType: 'user_biometric',
-          metadata: { method: 'biometric', reason: 'credential_not_found' },
+          metadata: {
+            method: 'biometric',
+            reason: 'credential_not_found',
+            ...(locked ? { rateLimited: true } : {}),
+          },
         });
-        throw new Error('Biometric credential not recognized');
+        throw new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Biometric credential not recognized');
       }
 
-      const row = await loadUserRowById(db, bio.user_id);
-      if (!row || row.is_active !== 1) {
+      const allowedOps = parseAllowedOperations(bio.allowed_operations);
+      if (!allowedOps.includes('login')) {
+        await recordFailedAttempt(db, 'login_biometric', credRateKey);
         await insertAuditLog(db, {
-          actorUserId: row?.id ?? bio.user_id,
-          actorUsername: row?.username ?? null,
-          actorRole: row?.role ?? null,
+          actorUserId: bio.user_id,
           action: 'auth.login_failed',
-          entityType: 'user',
-          entityId: bio.user_id,
-          metadata: { method: 'biometric', reason: 'inactive_user' },
+          entityType: 'user_biometric',
+          entityId: bio.id,
+          metadata: { method: 'biometric', reason: 'operation_not_allowed' },
         });
-        throw new Error('User account is inactive');
+        throw new Error('Biometric credential is not authorized for login');
       }
 
       const now = new Date().toISOString();
       return db.transaction(async (tx) => {
-        await tx.execute('UPDATE user_biometrics SET last_used_at = ? WHERE id = ?', [
-          now,
-          bio.id,
-        ]);
-        await tx.execute('UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?', [
-          now,
-          now,
-          row.id,
-        ]);
+        const bioUpdate = await tx.execute(
+          'UPDATE user_biometrics SET last_used_at = ? WHERE id = ? AND credential_id = ?',
+          [now, bio.id, trimmedId],
+        );
+        if (bioUpdate.changes !== 1) {
+          throw new Error('Biometric credential not recognized');
+        }
+
+        const userUpdate = await tx.execute(
+          'UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ? AND is_active = 1',
+          [now, now, bio.user_id],
+        );
+        if (userUpdate.changes !== 1) {
+          throw new Error('User account is inactive');
+        }
+
+        await clearRateLimit(tx, 'login_biometric', credRateKey);
+        const row = await loadUserRowById(tx, bio.user_id);
+        if (!row) {
+          throw new Error('User account is inactive');
+        }
+
         await insertAuditLog(tx, {
           actorUserId: row.id,
           actorUsername: row.username,
@@ -796,8 +1079,7 @@ export function createAuthService(db: DbAdapter): AuthService {
           entityId: row.id,
           metadata: { method: 'biometric', biometricId: bio.id, label: bio.label },
         });
-        const updated = await loadUserRowById(tx, row.id);
-        return mapAuthUser(updated ?? { ...row, last_login_at: now, updated_at: now });
+        return mapAuthUser(row);
       });
     },
 
@@ -808,6 +1090,9 @@ export function createAuthService(db: DbAdapter): AuthService {
     ): Promise<RecoverOwnerPasswordResult> {
       validatePassword(newPassword);
       const trimmedUsername = username.trim();
+      const rateKey = trimmedUsername.toLowerCase();
+      await assertNotRateLimited(db, 'owner_recovery', rateKey);
+
       const normalizedCode = normalizeRecoveryCode(recoveryCode);
       if (!normalizedCode) {
         throw new Error('Recovery code is required');
@@ -823,6 +1108,7 @@ export function createAuthService(db: DbAdapter): AuthService {
         !cfg?.recovery_code_hash ||
         !cfg?.recovery_code_salt
       ) {
+        const locked = await recordFailedAttempt(db, 'owner_recovery', rateKey);
         await insertAuditLog(db, {
           actorUserId: ownerRow?.id ?? null,
           actorUsername: ownerRow?.username ?? trimmedUsername,
@@ -830,9 +1116,12 @@ export function createAuthService(db: DbAdapter): AuthService {
           action: 'auth.owner_recovery_failed',
           entityType: 'user',
           entityId: ownerRow?.id ?? null,
-          metadata: { reason: 'invalid_owner_or_code' },
+          metadata: {
+            reason: 'invalid_owner_or_code',
+            ...(locked ? { rateLimited: true } : {}),
+          },
         });
-        throw new Error('Invalid owner username or recovery code');
+        throw new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Invalid owner username or recovery code');
       }
 
       const ok = await verifySecret(
@@ -841,6 +1130,7 @@ export function createAuthService(db: DbAdapter): AuthService {
         cfg.recovery_code_salt,
       );
       if (!ok) {
+        const locked = await recordFailedAttempt(db, 'owner_recovery', rateKey);
         await insertAuditLog(db, {
           actorUserId: ownerRow.id,
           actorUsername: ownerRow.username,
@@ -848,9 +1138,12 @@ export function createAuthService(db: DbAdapter): AuthService {
           action: 'auth.owner_recovery_failed',
           entityType: 'user',
           entityId: ownerRow.id,
-          metadata: { reason: 'invalid_recovery_code' },
+          metadata: {
+            reason: 'invalid_recovery_code',
+            ...(locked ? { rateLimited: true } : {}),
+          },
         });
-        throw new Error('Invalid owner username or recovery code');
+        throw new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Invalid owner username or recovery code');
       }
 
       const newPasswordHashed = await hashSecret(newPassword);
@@ -859,16 +1152,22 @@ export function createAuthService(db: DbAdapter): AuthService {
       const now = new Date().toISOString();
 
       const owner = await db.transaction(async (tx) => {
-        await tx.execute(
-          'UPDATE users SET password_hash = ?, password_salt = ?, updated_at = ? WHERE id = ?',
+        const res = await tx.execute(
+          `UPDATE users
+           SET password_hash = ?, password_salt = ?, session_version = session_version + 1, updated_at = ?
+           WHERE id = ? AND role = 'owner' AND is_active = 1`,
           [newPasswordHashed.hash, newPasswordHashed.salt, now, ownerRow.id],
         );
+        if (res.changes !== 1) {
+          throw new Error('Invalid owner username or recovery code');
+        }
         await tx.execute(
           `UPDATE auth_config
            SET recovery_code_hash = ?, recovery_code_salt = ?, updated_at = ?
            WHERE id = 1`,
           [nextRecoveryHashed.hash, nextRecoveryHashed.salt, now],
         );
+        await clearRateLimit(tx, 'owner_recovery', rateKey);
         await insertAuditLog(tx, {
           actorUserId: ownerRow.id,
           actorUsername: ownerRow.username,
@@ -876,7 +1175,7 @@ export function createAuthService(db: DbAdapter): AuthService {
           action: 'auth.owner_recovered',
           entityType: 'user',
           entityId: ownerRow.id,
-          metadata: { recoveryCodeRotated: true },
+          metadata: { recoveryCodeRotated: true, sessionsInvalidated: true },
         });
         const refreshed = await loadUserRowById(tx, ownerRow.id);
         return mapAuthUser(refreshed ?? ownerRow);
@@ -886,74 +1185,168 @@ export function createAuthService(db: DbAdapter): AuthService {
     },
 
     async verifySupervisorOverride(input: VerifySupervisorOverrideInput): Promise<AuthUser> {
-      let userRow: UserRow | null = null;
-
       if (input.credentialId !== undefined && input.credentialId.trim().length > 0) {
-        const bio = await db.queryOne<BiometricRow>(
-          'SELECT * FROM user_biometrics WHERE credential_id = ?',
-          [input.credentialId.trim()],
-        );
-        if (!bio) {
-          throw new Error('Biometric credential not recognized');
-        }
-        userRow = await loadUserRowById(db, bio.user_id);
-        if (!userRow || userRow.is_active !== 1) {
-          throw new Error('Authorizer account is inactive');
-        }
-        await db.execute('UPDATE user_biometrics SET last_used_at = ? WHERE id = ?', [
-          new Date().toISOString(),
-          bio.id,
-        ]);
-      } else {
-        if (input.userId) {
-          userRow = await loadUserRowById(db, input.userId);
-        } else if (input.username) {
-          userRow = await loadUserRowByUsername(db, input.username);
-        } else {
-          throw new Error('Authorizer userId, username, or credentialId is required');
-        }
+        const trimmedCredId = input.credentialId.trim();
+        const credRateKey = await sha256Hex(trimmedCredId);
+        await assertNotRateLimited(db, 'supervisor_override', credRateKey);
 
-        if (!userRow || userRow.is_active !== 1) {
-          throw new Error('Invalid supervisor credentials');
-        }
-
-        if (input.pin !== undefined && input.pin !== '') {
-          const validPin = validatePin(input.pin);
-          if (!userRow.pin_hash || !userRow.pin_salt) {
-            throw new Error('Supervisor PIN is not configured');
-          }
-          const ok = await verifySecret(validPin, userRow.pin_hash, userRow.pin_salt);
-          if (!ok) {
-            throw new Error('Invalid supervisor credentials');
-          }
-        } else if (input.password !== undefined && input.password !== '') {
-          const ok = await verifySecret(
-            input.password,
-            userRow.password_hash,
-            userRow.password_salt,
+        const result = await db.transaction(async (tx) => {
+          const bio = await tx.queryOne<BiometricRow>(
+            'SELECT * FROM user_biometrics WHERE credential_id = ?',
+            [trimmedCredId],
           );
-          if (!ok) {
-            throw new Error('Invalid supervisor credentials');
+          if (!bio) {
+            await assertNotRateLimited(tx, 'supervisor_override', 'unknown');
+            const locked = await recordFailedAttempt(tx, 'supervisor_override', 'unknown');
+            await recordFailedAttempt(tx, 'supervisor_override', credRateKey);
+            return {
+              ok: false as const,
+              error: new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Biometric credential not recognized'),
+            };
           }
-        } else {
-          throw new Error('Password, PIN, or biometric credentialId is required');
+
+          const allowedOps = parseAllowedOperations(bio.allowed_operations);
+          if (!allowedOps.includes('supervisor_override')) {
+            await recordFailedAttempt(tx, 'supervisor_override', credRateKey);
+            return {
+              ok: false as const,
+              error: new PermissionDeniedError(
+                'Biometric credential is not authorized for supervisor overrides',
+                input.requiredPermission,
+                null,
+              ),
+            };
+          }
+
+          const userRow = await loadUserRowById(tx, bio.user_id);
+          if (!userRow || userRow.is_active !== 1) {
+            await recordFailedAttempt(tx, 'supervisor_override', credRateKey);
+            return { ok: false as const, error: new Error('Authorizer account is inactive') };
+          }
+
+          const allowed = await checkHasPermission(tx, userRow.role, input.requiredPermission);
+          if (!allowed) {
+            return {
+              ok: false as const,
+              error: new PermissionDeniedError(
+                `Supervisor lacks required permission: ${input.requiredPermission}`,
+                input.requiredPermission,
+                userRow.role,
+              ),
+            };
+          }
+
+          const bioUpdate = await tx.execute(
+            'UPDATE user_biometrics SET last_used_at = ? WHERE id = ? AND credential_id = ?',
+            [new Date().toISOString(), bio.id, trimmedCredId],
+          );
+          if (bioUpdate.changes !== 1) {
+            return { ok: false as const, error: new Error('Biometric credential not recognized') };
+          }
+
+          await clearRateLimit(tx, 'supervisor_override', credRateKey);
+          return { ok: true as const, user: mapAuthUser(userRow) };
+        });
+
+        if (!result.ok) {
+          throw result.error;
         }
+        return result.user;
       }
 
-      const allowed = await checkHasPermission(db, userRow.role, input.requiredPermission);
-      if (!allowed) {
-        throw new PermissionDeniedError(
-          `Supervisor lacks required permission: ${input.requiredPermission}`,
-          input.requiredPermission,
-          userRow.role,
+      let rateKey: string;
+      let userRow: UserRow | null = null;
+      if (input.userId) {
+        rateKey = `id:${input.userId}`;
+        await assertNotRateLimited(db, 'supervisor_override', rateKey);
+        userRow = await loadUserRowById(db, input.userId);
+      } else if (input.username) {
+        rateKey = `user:${input.username.trim().toLowerCase()}`;
+        await assertNotRateLimited(db, 'supervisor_override', rateKey);
+        userRow = await loadUserRowByUsername(db, input.username);
+      } else {
+        throw new Error('Authorizer userId, username, or credentialId is required');
+      }
+
+      if (!userRow || userRow.is_active !== 1) {
+        const locked = await recordFailedAttempt(db, 'supervisor_override', rateKey);
+        throw new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Invalid supervisor credentials');
+      }
+
+      let verifiedMethod: 'pin' | 'password';
+      let verifiedHash: string;
+      if (input.pin !== undefined && input.pin !== '') {
+        const validPin = validatePin(input.pin);
+        if (!userRow.pin_hash || !userRow.pin_salt) {
+          const locked = await recordFailedAttempt(db, 'supervisor_override', rateKey);
+          throw new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Supervisor PIN is not configured');
+        }
+        const ok = await verifySecret(validPin, userRow.pin_hash, userRow.pin_salt);
+        if (!ok) {
+          const locked = await recordFailedAttempt(db, 'supervisor_override', rateKey);
+          throw new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Invalid supervisor credentials');
+        }
+        verifiedMethod = 'pin';
+        verifiedHash = userRow.pin_hash;
+      } else if (input.password !== undefined && input.password !== '') {
+        const ok = await verifySecret(
+          input.password,
+          userRow.password_hash,
+          userRow.password_salt,
         );
+        if (!ok) {
+          const locked = await recordFailedAttempt(db, 'supervisor_override', rateKey);
+          throw new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Invalid supervisor credentials');
+        }
+        verifiedMethod = 'password';
+        verifiedHash = userRow.password_hash;
+      } else {
+        throw new Error('Password, PIN, or biometric credentialId is required');
       }
 
-      return mapAuthUser(userRow);
+      const txResult = await db.transaction(async (tx) => {
+        const freshRow = await loadUserRowById(tx, userRow.id);
+        if (!freshRow || freshRow.is_active !== 1) {
+          return { ok: false as const, error: new Error('Invalid supervisor credentials') };
+        }
+        const currentHash =
+          verifiedMethod === 'pin' ? freshRow.pin_hash : freshRow.password_hash;
+        if (currentHash !== verifiedHash) {
+          return { ok: false as const, error: new Error('Invalid supervisor credentials') };
+        }
+        const allowed = await checkHasPermission(tx, freshRow.role, input.requiredPermission);
+        if (!allowed) {
+          return {
+            ok: false as const,
+            error: new PermissionDeniedError(
+              `Supervisor lacks required permission: ${input.requiredPermission}`,
+              input.requiredPermission,
+              freshRow.role,
+            ),
+          };
+        }
+        await clearRateLimit(tx, 'supervisor_override', rateKey);
+        return { ok: true as const, user: mapAuthUser(freshRow) };
+      });
+
+      if (!txResult.ok) {
+        throw txResult.error;
+      }
+      return txResult.user;
     },
 
-    async listUsers(options?: ListUsersOptions): Promise<AuthUser[]> {
+    async listUsers(options?: ListUsersOptions, actor?: AuthActor): Promise<AuthUser[]> {
       const includeInactive = options?.includeInactive ?? false;
+      if (actor !== undefined) {
+        if (includeInactive) {
+          await requireActorPermission(db, actor, 'admin.users');
+        } else {
+          const live = await resolveLiveActor(db, actor);
+          if (!live) {
+            throw new PermissionDeniedError('Authentication required', 'admin.users', actor?.role ?? null);
+          }
+        }
+      }
       const where = includeInactive ? '' : 'WHERE u.is_active = 1';
       const rows = await db.query<UserRow>(
         `SELECT u.*,
@@ -1103,6 +1496,11 @@ export function createAuthService(db: DbAdapter): AuthService {
       if (input.password !== undefined) changedFields.push('password');
       if (pinChanged) changedFields.push(input.pin === null ? 'pinCleared' : 'pin');
 
+      const bumpSessionVersion =
+        input.password !== undefined ||
+        nextRole !== target.role ||
+        (target.is_active === 1 && !nextIsActive);
+
       const now = new Date().toISOString();
 
       return db.transaction(async (tx) => {
@@ -1110,7 +1508,9 @@ export function createAuthService(db: DbAdapter): AuthService {
           `UPDATE users
            SET display_name = ?, role = ?, is_active = ?,
                password_hash = ?, password_salt = ?,
-               pin_hash = ?, pin_salt = ?, updated_at = ?
+               pin_hash = ?, pin_salt = ?,
+               session_version = session_version + ?,
+               updated_at = ?
            WHERE id = ?`,
           [
             nextDisplayName,
@@ -1120,6 +1520,7 @@ export function createAuthService(db: DbAdapter): AuthService {
             nextPasswordSalt,
             nextPinHash,
             nextPinSalt,
+            bumpSessionVersion ? 1 : 0,
             now,
             userId,
           ],
@@ -1150,6 +1551,7 @@ export function createAuthService(db: DbAdapter): AuthService {
       userId: string,
       credentialId: string,
       label: string,
+      options?: RegisterBiometricOptions,
     ): Promise<UserBiometric> {
       const trimmedCredentialId = credentialId.trim();
       const trimmedLabel = label.trim();
@@ -1160,11 +1562,43 @@ export function createAuthService(db: DbAdapter): AuthService {
         throw new Error('Biometric label is required');
       }
 
+      const allowedOperations = validateAllowedOperations(options?.allowedOperations);
+
       if (!actor) {
         throw new PermissionDeniedError('Authentication required', 'admin.users', null);
       }
-      if (actor.id !== userId) {
-        await requireActorPermission(db, actor, 'admin.users');
+
+      const liveActor =
+        actor.id !== userId
+          ? await requireActorPermission(db, actor, 'admin.users')
+          : await resolveLiveActor(db, actor);
+      if (!liveActor) {
+        throw new PermissionDeniedError('Session invalid or inactive', 'admin.users', actor.role);
+      }
+
+      if (options?.stepUp) {
+        await assertNotRateLimited(db, 'biometric_step_up', liveActor.id);
+        let stepUpOk = false;
+        if (options.stepUp.password !== undefined && options.stepUp.password !== '') {
+          stepUpOk = await verifySecret(
+            options.stepUp.password,
+            liveActor.password_hash,
+            liveActor.password_salt,
+          );
+        } else if (options.stepUp.pin !== undefined && options.stepUp.pin !== '') {
+          const validPin = validatePin(options.stepUp.pin);
+          if (!liveActor.pin_hash || !liveActor.pin_salt) {
+            throw new Error('PIN is not configured for step-up verification');
+          }
+          stepUpOk = await verifySecret(validPin, liveActor.pin_hash, liveActor.pin_salt);
+        } else {
+          throw new Error('Step-up password or PIN is required');
+        }
+        if (!stepUpOk) {
+          const locked = await recordFailedAttempt(db, 'biometric_step_up', liveActor.id);
+          throw new Error(locked ? RATE_LIMIT_ERROR_MESSAGE : 'Step-up verification failed');
+        }
+        await clearRateLimit(db, 'biometric_step_up', liveActor.id);
       }
 
       const target = await loadUserRowById(db, userId);
@@ -1174,22 +1608,29 @@ export function createAuthService(db: DbAdapter): AuthService {
 
       const id = generateUuidV7();
       const now = new Date().toISOString();
+      const allowedOperationsJson = JSON.stringify(allowedOperations);
 
       return db.transaction(async (tx) => {
         await tx.execute(
-          `INSERT INTO user_biometrics (id, user_id, credential_id, label, created_at, last_used_at)
-           VALUES (?, ?, ?, ?, ?, NULL)`,
-          [id, userId, trimmedCredentialId, trimmedLabel, now],
+          `INSERT INTO user_biometrics (id, user_id, credential_id, label, allowed_operations, created_at, last_used_at)
+           VALUES (?, ?, ?, ?, ?, ?, NULL)`,
+          [id, userId, trimmedCredentialId, trimmedLabel, allowedOperationsJson, now],
         );
 
         await insertAuditLog(tx, {
-          actorUserId: actor.id,
-          actorUsername: actor.username,
-          actorRole: actor.role,
+          actorUserId: liveActor.id,
+          actorUsername: liveActor.username,
+          actorRole: liveActor.role,
           action: 'user.biometric_added',
           entityType: 'user_biometric',
           entityId: id,
-          metadata: { userId, targetUsername: target.username, label: trimmedLabel },
+          metadata: {
+            userId,
+            targetUsername: target.username,
+            label: trimmedLabel,
+            allowedOperations,
+            stepUpVerified: Boolean(options?.stepUp),
+          },
         });
 
         return {
@@ -1199,11 +1640,22 @@ export function createAuthService(db: DbAdapter): AuthService {
           label: trimmedLabel,
           createdAt: now,
           lastUsedAt: null,
+          allowedOperations,
         };
       });
     },
 
-    async listBiometrics(userId: string): Promise<UserBiometric[]> {
+    async listBiometrics(userId: string, actor?: AuthActor): Promise<UserBiometric[]> {
+      if (actor !== undefined) {
+        if (actor.id !== userId) {
+          await requireActorPermission(db, actor, 'admin.users');
+        } else {
+          const live = await resolveLiveActor(db, actor);
+          if (!live) {
+            throw new PermissionDeniedError('Authentication required', 'admin.users', actor.role);
+          }
+        }
+      }
       const rows = await db.query<BiometricRow>(
         'SELECT * FROM user_biometrics WHERE user_id = ? ORDER BY created_at ASC',
         [userId],
@@ -1223,8 +1675,12 @@ export function createAuthService(db: DbAdapter): AuthService {
       if (!actor) {
         throw new PermissionDeniedError('Authentication required', 'admin.users', null);
       }
-      if (actor.id !== row.user_id) {
-        await requireActorPermission(db, actor, 'admin.users');
+      const liveActor =
+        actor.id !== row.user_id
+          ? await requireActorPermission(db, actor, 'admin.users')
+          : await resolveLiveActor(db, actor);
+      if (!liveActor) {
+        throw new PermissionDeniedError('Session invalid or inactive', 'admin.users', actor.role);
       }
 
       await db.transaction(async (tx) => {
@@ -1241,7 +1697,13 @@ export function createAuthService(db: DbAdapter): AuthService {
       });
     },
 
-    async getRolePermissions(): Promise<RolePermissionsMap> {
+    async getRolePermissions(actor?: AuthActor): Promise<RolePermissionsMap> {
+      if (actor !== undefined) {
+        const live = await resolveLiveActor(db, actor);
+        if (!live) {
+          throw new PermissionDeniedError('Authentication required', 'admin.permissions', actor?.role ?? null);
+        }
+      }
       const rows = await db.query<{ role: UserRole; permission: Permission }>(
         'SELECT role, permission FROM role_permissions',
       );
@@ -1324,11 +1786,43 @@ export function createAuthService(db: DbAdapter): AuthService {
       return checkHasPermission(db, role, permission);
     },
 
-    async recordAuditLog(entry: RecordAuditLogInput): Promise<AuditLogEntry> {
+    async recordAuditLog(entry: RecordAuditLogInput, actor?: AuthActor): Promise<AuditLogEntry> {
+      if (actor !== undefined) {
+        const liveActor = await resolveLiveActor(db, actor);
+        if (!liveActor) {
+          throw new PermissionDeniedError('Session invalid or inactive', 'audit.view', actor?.role ?? null);
+        }
+        if (
+          (entry.actorUserId !== undefined &&
+            entry.actorUserId !== null &&
+            entry.actorUserId !== liveActor.id) ||
+          (entry.actorUsername !== undefined &&
+            entry.actorUsername !== null &&
+            entry.actorUsername !== liveActor.username) ||
+          (entry.actorRole !== undefined &&
+            entry.actorRole !== null &&
+            entry.actorRole !== liveActor.role)
+        ) {
+          throw new PermissionDeniedError(
+            'Audit log actor fields cannot differ from the authenticated actor',
+            'audit.view',
+            liveActor.role,
+          );
+        }
+        return insertAuditLog(db, {
+          ...entry,
+          actorUserId: liveActor.id,
+          actorUsername: liveActor.username,
+          actorRole: liveActor.role,
+        });
+      }
       return insertAuditLog(db, entry);
     },
 
-    async listAuditLogs(filter: AuditLogFilter = {}): Promise<AuditLogPage> {
+    async listAuditLogs(filter: AuditLogFilter = {}, actor?: AuthActor): Promise<AuditLogPage> {
+      if (actor !== undefined) {
+        await requireActorPermission(db, actor, 'audit.view');
+      }
       const { whereClause, params } = buildAuditFilterQuery(filter);
       const countRow = await db.queryOne<{ total: number }>(
         `SELECT COUNT(*) AS total FROM audit_logs ${whereClause}`,
@@ -1351,23 +1845,21 @@ export function createAuthService(db: DbAdapter): AuthService {
       return { items: rows.map(mapAuditLog), total };
     },
 
-    async exportAuditLogsCsv(filter: AuditLogFilter = {}): Promise<string> {
-      const { whereClause, params } = buildAuditFilterQuery(filter);
-      const queryParams = [...params];
-      let paginationSql = '';
-
-      if (filter.limit !== undefined) {
-        const limit = Math.max(1, Math.floor(filter.limit));
-        const offset = Math.max(0, Math.floor(filter.offset ?? 0));
-        paginationSql = 'LIMIT ? OFFSET ?';
-        queryParams.push(limit, offset);
+    async exportAuditLogsCsv(filter: AuditLogFilter = {}, actor?: AuthActor): Promise<string> {
+      if (actor !== undefined) {
+        await requireActorPermission(db, actor, 'audit.export');
       }
+      const { whereClause, params } = buildAuditFilterQuery(filter);
+      const rawLimit = filter.limit ?? MAX_AUDIT_EXPORT_LIMIT;
+      const limit = Math.max(1, Math.min(Math.floor(rawLimit), MAX_AUDIT_EXPORT_LIMIT));
+      const offset = Math.max(0, Math.floor(filter.offset ?? 0));
+      const queryParams = [...params, limit, offset];
 
       const rows = await db.query<AuditLogRow>(
         `SELECT * FROM audit_logs
          ${whereClause}
          ORDER BY created_at DESC, id DESC
-         ${paginationSql}`,
+         LIMIT ? OFFSET ?`,
         queryParams,
       );
 

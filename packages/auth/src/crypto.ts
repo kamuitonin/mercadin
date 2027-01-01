@@ -1,4 +1,9 @@
-const PBKDF2_ITERATIONS = 100_000;
+const PBKDF2_ITERATIONS = 600_000;
+const LEGACY_PBKDF2_ITERATIONS = 100_000;
+const MIN_PBKDF2_ITERATIONS = 100_000;
+const MAX_PBKDF2_ITERATIONS = 5_000_000;
+const PBKDF2_HASH_PREFIX = 'pbkdf2$';
+const PBKDF2_FORMAT_REGEX = /^pbkdf2\$(\d+)\$([0-9a-f]+)$/i;
 const SALT_BYTES = 16;
 const DERIVED_KEY_BITS = 256;
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 chars, no 0/O/1/I
@@ -57,6 +62,7 @@ export function constantTimeEqual(a: string, b: string): boolean {
 async function derivePbkdf2Hex(
   secret: string,
   salt: Uint8Array<ArrayBuffer>,
+  iterations: number,
 ): Promise<string> {
   const cryptoApi = getCrypto();
   const encoder = new TextEncoder();
@@ -78,7 +84,7 @@ async function derivePbkdf2Hex(
       name: 'PBKDF2',
       hash: 'SHA-256',
       salt,
-      iterations: PBKDF2_ITERATIONS,
+      iterations,
     },
     key,
     DERIVED_KEY_BITS,
@@ -87,9 +93,31 @@ async function derivePbkdf2Hex(
   return bytesToHex(new Uint8Array(derivedBits));
 }
 
+function parseStoredHash(hash: string): { iterations: number; digestHex: string } | null {
+  const trimmed = hash.trim();
+  if (!trimmed) return null;
+  if (trimmed.toLowerCase().startsWith(PBKDF2_HASH_PREFIX)) {
+    const match = PBKDF2_FORMAT_REGEX.exec(trimmed);
+    if (!match) return null;
+    const iterations = Number.parseInt(match[1], 10);
+    if (
+      !Number.isInteger(iterations) ||
+      iterations < MIN_PBKDF2_ITERATIONS ||
+      iterations > MAX_PBKDF2_ITERATIONS
+    ) {
+      return null;
+    }
+    return { iterations, digestHex: match[2].toLowerCase() };
+  }
+  // Legacy raw hex PBKDF2-SHA256 hash stored with 100,000 iterations
+  if (!/^[0-9a-f]+$/i.test(trimmed)) return null;
+  return { iterations: LEGACY_PBKDF2_ITERATIONS, digestHex: trimmed.toLowerCase() };
+}
+
 /**
  * Hashes a secret (password, PIN, or normalized recovery code) using PBKDF2-SHA256
- * with 100,000 iterations and a 16-byte random salt.
+ * with 600,000 iterations and a 16-byte random salt.
+ * Returns a versioned hash string (`pbkdf2$<iterations>$<hex>`).
  */
 export async function hashSecret(secret: string): Promise<{ hash: string; salt: string }> {
   const cryptoApi = getCrypto();
@@ -97,13 +125,17 @@ export async function hashSecret(secret: string): Promise<{ hash: string; salt: 
   const salt = new Uint8Array(saltBuffer);
   cryptoApi.getRandomValues(salt);
 
-  const hash = await derivePbkdf2Hex(secret, salt);
-  return { hash, salt: bytesToHex(salt) };
+  const digestHex = await derivePbkdf2Hex(secret, salt, PBKDF2_ITERATIONS);
+  return {
+    hash: `${PBKDF2_HASH_PREFIX}${PBKDF2_ITERATIONS}$${digestHex}`,
+    salt: bytesToHex(salt),
+  };
 }
 
 /**
- * Verifies a plaintext secret against a stored PBKDF2-SHA256 hex hash and hex salt
- * using constant-time comparison.
+ * Verifies a plaintext secret against a stored PBKDF2-SHA256 hash and hex salt
+ * using constant-time comparison. Supports both versioned hashes and legacy
+ * raw hex hashes (100,000 iterations).
  */
 export async function verifySecret(
   secret: string,
@@ -111,14 +143,37 @@ export async function verifySecret(
   salt: string,
 ): Promise<boolean> {
   if (!hash || !salt) return false;
+  const parsed = parseStoredHash(hash);
+  if (!parsed) return false;
   let saltBytes: Uint8Array<ArrayBuffer>;
   try {
     saltBytes = hexToBytes(salt);
   } catch {
     return false;
   }
-  const derived = await derivePbkdf2Hex(secret, saltBytes);
-  return constantTimeEqual(derived, hash.trim().toLowerCase());
+  const derived = await derivePbkdf2Hex(secret, saltBytes, parsed.iterations);
+  return constantTimeEqual(derived, parsed.digestHex);
+}
+
+/**
+ * Returns true if the stored hash uses fewer PBKDF2 iterations than the current
+ * recommendation and should be transparently upgraded on the next successful login.
+ */
+export function needsRehash(hash: string): boolean {
+  const parsed = parseStoredHash(hash);
+  if (!parsed) return false;
+  return parsed.iterations < PBKDF2_ITERATIONS;
+}
+
+/**
+ * Computes a lowercase hex SHA-256 digest of a UTF-8 string (e.g., for keying
+ * rate-limit buckets without persisting raw biometric credential IDs).
+ */
+export async function sha256Hex(value: string): Promise<string> {
+  const cryptoApi = getCrypto();
+  const encoded = new TextEncoder().encode(value);
+  const digest = await cryptoApi.subtle.digest('SHA-256', encoded);
+  return bytesToHex(new Uint8Array(digest));
 }
 
 /**

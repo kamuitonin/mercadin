@@ -306,6 +306,13 @@ ALTER TABLE saved_purchase_items ADD COLUMN tax_rate_bps INTEGER NOT NULL DEFAUL
 ALTER TABLE saved_purchase_items ADD COLUMN tax_cents INTEGER NOT NULL DEFAULT 0 CHECK (tax_cents >= 0);
 `,
   },
+  {
+    version: 7,
+    name: 'cash_session_drawer_methods_snapshot',
+    sql: `
+ALTER TABLE cash_sessions ADD COLUMN cash_drawer_methods_json TEXT;
+`,
+  },
 ];
 
 export async function runMigrations(db: DbAdapter): Promise<void> {

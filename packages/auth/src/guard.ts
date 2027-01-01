@@ -50,6 +50,40 @@ export function createGuardedMercadinService(
   authService: AuthService,
   getActor: () => AuthActor | null,
 ): GuardedMercadinService {
+  async function resolveLiveActor(
+    actor: AuthActor | null,
+    requiredPermission: Permission,
+  ): Promise<AuthActor> {
+    if (!actor || actor.isActive === false) {
+      throw new PermissionDeniedError(
+        `Authentication required for permission: ${requiredPermission}`,
+        requiredPermission,
+        actor?.role ?? null,
+      );
+    }
+
+    if (typeof authService.verifyActorSession === 'function') {
+      const liveUser = await authService.verifyActorSession(actor);
+      if (!liveUser || !liveUser.isActive) {
+        throw new PermissionDeniedError(
+          `Session invalid or inactive for permission: ${requiredPermission}`,
+          requiredPermission,
+          actor.role,
+        );
+      }
+      return {
+        id: liveUser.id,
+        username: liveUser.username,
+        displayName: liveUser.displayName,
+        role: liveUser.role,
+        isActive: liveUser.isActive,
+        sessionVersion: liveUser.sessionVersion,
+      };
+    }
+
+    return actor;
+  }
+
   async function guardMutation(permission: Permission): Promise<{
     enforced: boolean;
     actor: AuthActor | null;
@@ -58,14 +92,7 @@ export function createGuardedMercadinService(
     if (!cfg.enabled) {
       return { enforced: false, actor: null };
     }
-    const actor = getActor();
-    if (!actor) {
-      throw new PermissionDeniedError(
-        `Authentication required for permission: ${permission}`,
-        permission,
-        null,
-      );
-    }
+    const actor = await resolveLiveActor(getActor(), permission);
     const allowed = await authService.hasPermission(actor.role, permission);
     if (!allowed) {
       throw new PermissionDeniedError(
@@ -77,9 +104,52 @@ export function createGuardedMercadinService(
     return { enforced: true, actor };
   }
 
+  async function guardAnyPermission(permissions: readonly Permission[]): Promise<{
+    enforced: boolean;
+    actor: AuthActor | null;
+  }> {
+    const cfg = await authService.getAuthConfig();
+    if (!cfg.enabled) {
+      return { enforced: false, actor: null };
+    }
+    const primary = permissions[0];
+    const actor = await resolveLiveActor(getActor(), primary);
+    for (const permission of permissions) {
+      if (await authService.hasPermission(actor.role, permission)) {
+        return { enforced: true, actor };
+      }
+    }
+    throw new PermissionDeniedError(
+      `Permission denied: ${permissions.join(' | ')}`,
+      primary,
+      actor.role,
+    );
+  }
+
+  function redactProductCost(product: Product): Product {
+    return { ...product, costCents: 0 };
+  }
+
+  async function maybeRedactProduct(
+    product: Product | null,
+    enforced: boolean,
+    actor: AuthActor | null,
+  ): Promise<Product | null> {
+    if (!product || !enforced || !actor) return product;
+    const canViewCost = await authService.hasPermission(actor.role, 'products.view_cost');
+    return canViewCost ? product : redactProductCost(product);
+  }
+
+  async function audit(
+    entry: Parameters<AuthService['recordAuditLog']>[0],
+    actor: AuthActor,
+  ): Promise<void> {
+    await authService.recordAuditLog(entry, actor);
+  }
+
   return {
     // -------------------------------------------------------------------------
-    // Products (reads pass through; mutations guarded by products.manage)
+    // Products
     // -------------------------------------------------------------------------
     async createProduct(input: CreateProductInput): Promise<Product> {
       const { enforced, actor } = await guardMutation('products.manage');
@@ -137,10 +207,25 @@ export function createGuardedMercadinService(
       }
     },
 
-    getProductById: (id) => coreService.getProductById(id),
-    getProductBySku: (sku) => coreService.getProductBySku(sku),
-    getProductByEan: (ean) => coreService.getProductByEan(ean),
-    listProducts: (options) => coreService.listProducts(options),
+    async getProductById(id) {
+      const { enforced, actor } = await guardMutation('products.view');
+      return maybeRedactProduct(await coreService.getProductById(id), enforced, actor);
+    },
+    async getProductBySku(sku) {
+      const { enforced, actor } = await guardMutation('products.view');
+      return maybeRedactProduct(await coreService.getProductBySku(sku), enforced, actor);
+    },
+    async getProductByEan(ean) {
+      const { enforced, actor } = await guardMutation('products.view');
+      return maybeRedactProduct(await coreService.getProductByEan(ean), enforced, actor);
+    },
+    async listProducts(options) {
+      const { enforced, actor } = await guardMutation('products.view');
+      const products = await coreService.listProducts(options);
+      if (!enforced || !actor) return products;
+      const canViewCost = await authService.hasPermission(actor.role, 'products.view_cost');
+      return canViewCost ? products : products.map(redactProductCost);
+    },
 
     async bulkImportProducts(input: BulkImportProductsInput): Promise<BulkImportProductsResult> {
       const { enforced, actor } = await guardMutation('products.manage');
@@ -218,7 +303,17 @@ export function createGuardedMercadinService(
       return result;
     },
 
-    listStockLedger: (options) => coreService.listStockLedger(options),
+    async listStockLedger(options) {
+      const { enforced, actor } = await guardAnyPermission([
+        'products.view',
+        'stock.entry',
+        'stock.adjust',
+      ]);
+      const entries = await coreService.listStockLedger(options);
+      if (!enforced || !actor) return entries;
+      const canViewCost = await authService.hasPermission(actor.role, 'products.view_cost');
+      return canViewCost ? entries : entries.map((e) => ({ ...e, unitCostCents: 0 }));
+    },
 
     // -------------------------------------------------------------------------
     // Cash Sessions
@@ -242,7 +337,10 @@ export function createGuardedMercadinService(
       return session;
     },
 
-    getOpenCashSession: () => coreService.getOpenCashSession(),
+    async getOpenCashSession() {
+      await guardAnyPermission(['cash.open_close', 'cash.movements']);
+      return coreService.getOpenCashSession();
+    },
 
     async recordCashMovement(input: RecordCashMovementInput): Promise<CashMovement> {
       const { enforced, actor } = await guardMutation('cash.movements');
@@ -266,9 +364,14 @@ export function createGuardedMercadinService(
       return movement;
     },
 
-    listCashMovements: (cashSessionId) => coreService.listCashMovements(cashSessionId),
-    getCashSessionExpectedCents: (cashSessionId) =>
-      coreService.getCashSessionExpectedCents(cashSessionId),
+    async listCashMovements(cashSessionId) {
+      await guardAnyPermission(['cash.open_close', 'cash.movements']);
+      return coreService.listCashMovements(cashSessionId);
+    },
+    async getCashSessionExpectedCents(cashSessionId) {
+      await guardAnyPermission(['cash.open_close', 'cash.movements']);
+      return coreService.getCashSessionExpectedCents(cashSessionId);
+    },
 
     async closeCashSession(input: CloseCashSessionInput): Promise<CashSession> {
       const { enforced, actor } = await guardMutation('cash.open_close');
@@ -291,7 +394,10 @@ export function createGuardedMercadinService(
       return session;
     },
 
-    listCashSessions: (limit) => coreService.listCashSessions(limit),
+    async listCashSessions(limit) {
+      await guardAnyPermission(['cash.open_close', 'cash.movements']);
+      return coreService.listCashSessions(limit);
+    },
 
     // -------------------------------------------------------------------------
     // Sales
@@ -358,8 +464,13 @@ export function createGuardedMercadinService(
         );
       }
 
-      const users = await authService.listUsers({ includeInactive: true });
-      const liveAuthorizer = users.find((u) => u.id === authorizer.id);
+      let liveAuthorizer: AuthUser | null = null;
+      if (typeof authService.verifyActorSession === 'function') {
+        liveAuthorizer = await authService.verifyActorSession(authorizer);
+      } else {
+        const users = await authService.listUsers({ includeInactive: true });
+        liveAuthorizer = users.find((u) => u.id === authorizer.id) ?? null;
+      }
       if (!liveAuthorizer || !liveAuthorizer.isActive) {
         throw new PermissionDeniedError(
           'Active authorizer is required to void sale',
@@ -377,30 +488,39 @@ export function createGuardedMercadinService(
         );
       }
 
-      const actor = getActor();
+      const actor = await resolveLiveActor(getActor(), 'pos.void_sale');
       const sale = await coreService.voidSale(saleId, reason);
 
-      await authService.recordAuditLog({
-        actorUserId: actor?.id ?? null,
-        actorUsername: actor?.username ?? null,
-        actorRole: actor?.role ?? null,
-        authorizerUserId: liveAuthorizer.id,
-        authorizerUsername: liveAuthorizer.username,
-        action: 'sale.voided',
-        entityType: 'sale',
-        entityId: sale.id,
-        metadata: {
-          reason,
-          totalCents: sale.totalCents,
-          override: true,
+      await audit(
+        {
+          actorUserId: actor.id,
+          actorUsername: actor.username,
+          actorRole: actor.role,
+          authorizerUserId: liveAuthorizer.id,
+          authorizerUsername: liveAuthorizer.username,
+          action: 'sale.voided',
+          entityType: 'sale',
+          entityId: sale.id,
+          metadata: {
+            reason,
+            totalCents: sale.totalCents,
+            override: true,
+          },
         },
-      });
+        actor,
+      );
 
       return sale;
     },
 
-    listSales: (options) => coreService.listSales(options),
-    getSaleById: (saleId) => coreService.getSaleById(saleId),
+    async listSales(options) {
+      await guardAnyPermission(['pos.sell', 'pos.void_sale', 'summary.view_sales']);
+      return coreService.listSales(options);
+    },
+    async getSaleById(saleId) {
+      await guardAnyPermission(['pos.sell', 'pos.void_sale', 'summary.view_sales']);
+      return coreService.getSaleById(saleId);
+    },
 
     async updateSale(saleId: string, input: UpdateSaleInput): Promise<CreateSaleResult> {
       const { enforced, actor } = await guardMutation('pos.sell');
@@ -493,8 +613,14 @@ export function createGuardedMercadinService(
       return purchase;
     },
 
-    getSavedPurchase: (id) => coreService.getSavedPurchase(id),
-    listSavedPurchases: (options) => coreService.listSavedPurchases(options),
+    async getSavedPurchase(id) {
+      await guardMutation('pos.sell');
+      return coreService.getSavedPurchase(id);
+    },
+    async listSavedPurchases(options) {
+      await guardMutation('pos.sell');
+      return coreService.listSavedPurchases(options);
+    },
 
     async markSavedPurchaseSent(
       id: string,
@@ -560,7 +686,41 @@ export function createGuardedMercadinService(
     // -------------------------------------------------------------------------
     // Analytics
     // -------------------------------------------------------------------------
-    getDailySummary: (dateIso) => coreService.getDailySummary(dateIso),
+    async getDailySummary(dateIso) {
+      const { enforced, actor } = await guardAnyPermission([
+        'summary.view_sales',
+        'summary.view_profit',
+      ]);
+      const summary = await coreService.getDailySummary(dateIso);
+      if (!enforced || !actor) return summary;
+      const canViewSales = await authService.hasPermission(actor.role, 'summary.view_sales');
+      const canViewProfit = await authService.hasPermission(actor.role, 'summary.view_profit');
+      const canViewCost = await authService.hasPermission(actor.role, 'products.view_cost');
+      return {
+        ...summary,
+        ...(canViewSales
+          ? {}
+          : {
+              completedSalesCount: 0,
+              voidedSalesCount: 0,
+              revenueCents: 0,
+              paymentsByMethod: [],
+              cashMovements: { sangriaTotalCents: 0, reforcoTotalCents: 0, netCents: 0 },
+            }),
+        ...(canViewProfit
+          ? {}
+          : {
+              estimatedCostCents: 0,
+              estimatedProfitCents: 0,
+            }),
+        lowStockProducts: canViewCost
+          ? summary.lowStockProducts
+          : summary.lowStockProducts.map(redactProductCost),
+        negativeStockProducts: canViewCost
+          ? summary.negativeStockProducts
+          : summary.negativeStockProducts.map(redactProductCost),
+      };
+    },
 
     // -------------------------------------------------------------------------
     // Customers & Loyalty
@@ -621,10 +781,22 @@ export function createGuardedMercadinService(
       }
     },
 
-    getCustomerById: (id) => coreService.getCustomerById(id),
-    getCustomerByPhone: (phone) => coreService.getCustomerByPhone(phone),
-    listCustomers: (options) => coreService.listCustomers(options),
-    getCustomerProfile: (customerId) => coreService.getCustomerProfile(customerId),
+    async getCustomerById(id) {
+      await guardMutation('customers.view');
+      return coreService.getCustomerById(id);
+    },
+    async getCustomerByPhone(phone) {
+      await guardMutation('customers.view');
+      return coreService.getCustomerByPhone(phone);
+    },
+    async listCustomers(options) {
+      await guardMutation('customers.view');
+      return coreService.listCustomers(options);
+    },
+    async getCustomerProfile(customerId) {
+      await guardMutation('customers.view');
+      return coreService.getCustomerProfile(customerId);
+    },
 
     async adjustCustomerLoyalty(input: AdjustCustomerLoyaltyInput): Promise<{
       customer: Customer;
@@ -650,7 +822,10 @@ export function createGuardedMercadinService(
       return result;
     },
 
-    listLoyaltyLedger: (options) => coreService.listLoyaltyLedger(options),
+    async listLoyaltyLedger(options) {
+      await guardAnyPermission(['customers.view', 'loyalty.adjust']);
+      return coreService.listLoyaltyLedger(options);
+    },
 
     async redeemCustomerReward(input: RedeemCustomerRewardInput): Promise<CreateSaleResult> {
       const { enforced, actor } = await guardMutation('pos.sell');
@@ -676,6 +851,8 @@ export function createGuardedMercadinService(
     // -------------------------------------------------------------------------
     // Store Settings
     // -------------------------------------------------------------------------
+    // Intentionally readable before authentication: POS login screen and staff
+    // receipts require store name, language, currency, logo, and theme settings.
     getStoreSettings: () => coreService.getStoreSettings(),
 
     async updateStoreSettings(patch: Partial<StoreSettings>): Promise<StoreSettings> {

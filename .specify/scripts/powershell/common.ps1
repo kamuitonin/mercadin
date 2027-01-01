@@ -110,6 +110,55 @@ function Get-CurrentBranch {
 
 
 
+# Assert that a candidate path (absolute or relative to RepoRoot) resolves
+# within RepoRoot after normalizing all '..' segments. Returns the normalized
+# full path, or throws when the path escapes RepoRoot.
+function Resolve-PathWithinRoot {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$CandidatePath,
+        [string]$Label = 'path'
+    )
+
+    if ([string]::IsNullOrWhiteSpace($CandidatePath) -or $CandidatePath.Contains("`0")) {
+        throw "Invalid $Label`: path must not be empty or contain NUL bytes."
+    }
+
+    $fullRoot = [System.IO.Path]::GetFullPath($RepoRoot)
+    $rootTrimmed = $fullRoot.TrimEnd('/', '\')
+    if ($rootTrimmed.Length -lt [System.IO.Path]::GetPathRoot($fullRoot).Length) {
+        $rootTrimmed = $fullRoot
+    }
+
+    if ([System.IO.Path]::IsPathRooted($CandidatePath)) {
+        $fullCandidate = [System.IO.Path]::GetFullPath($CandidatePath)
+    } else {
+        $fullCandidate = [System.IO.Path]::GetFullPath((Join-Path $rootTrimmed $CandidatePath))
+    }
+
+    $candidateTrimmed = $fullCandidate.TrimEnd('/', '\')
+    if ($candidateTrimmed.Length -lt [System.IO.Path]::GetPathRoot($fullCandidate).Length) {
+        $candidateTrimmed = $fullCandidate
+    }
+
+    if ($null -ne $IsWindows) { $onWin = $IsWindows } else { $onWin = $true }
+    $cmp = if ($onWin) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+
+    $prefix = if ($rootTrimmed.EndsWith([System.IO.Path]::DirectorySeparatorChar) -or $rootTrimmed.EndsWith('/')) {
+        $rootTrimmed
+    } else {
+        $rootTrimmed + [System.IO.Path]::DirectorySeparatorChar
+    }
+
+    $isSame = [string]::Equals($candidateTrimmed, $rootTrimmed, $cmp)
+    $isChild = $candidateTrimmed.StartsWith($prefix, $cmp)
+    if (-not $isSame -and -not $isChild) {
+        throw "Invalid $Label`: resolved path '$candidateTrimmed' escapes repository root '$rootTrimmed'."
+    }
+
+    return $candidateTrimmed
+}
+
 # Persist a feature_directory value to .specify/feature.json.
 # Writes only when the file is missing or the value differs from what's stored.
 function Save-FeatureJson {
@@ -118,17 +167,30 @@ function Save-FeatureJson {
         [Parameter(Mandatory = $true)][string]$FeatureDirectory
     )
 
+    # Validate containment and normalize away any '..' traversal segments before persisting.
+    $fullRoot = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('/', '\')
+    if ($fullRoot.Length -lt [System.IO.Path]::GetPathRoot($RepoRoot).Length) {
+        $fullRoot = [System.IO.Path]::GetFullPath($RepoRoot)
+    }
+    $resolvedDir = Resolve-PathWithinRoot -RepoRoot $fullRoot -CandidatePath $FeatureDirectory -Label 'feature directory'
+
     # Strip repo root prefix if the value is absolute and under repo root.
     # Use case-insensitive comparison on Windows only (case-sensitive filesystems elsewhere).
-    $prefix = $RepoRoot + [System.IO.Path]::DirectorySeparatorChar
+    $prefix = if ($fullRoot.EndsWith([System.IO.Path]::DirectorySeparatorChar) -or $fullRoot.EndsWith('/')) {
+        $fullRoot
+    } else {
+        $fullRoot + [System.IO.Path]::DirectorySeparatorChar
+    }
     if ($null -ne $IsWindows) { $onWin = $IsWindows } else { $onWin = $true }
     if ($onWin) {
         $cmp = [System.StringComparison]::OrdinalIgnoreCase
     } else {
         $cmp = [System.StringComparison]::Ordinal
     }
-    if ($FeatureDirectory.StartsWith($prefix, $cmp)) {
-        $FeatureDirectory = $FeatureDirectory.Substring($prefix.Length)
+    if ($resolvedDir.StartsWith($prefix, $cmp)) {
+        $FeatureDirectory = $resolvedDir.Substring($prefix.Length)
+    } else {
+        $FeatureDirectory = $resolvedDir
     }
 
     $fjPath = Join-Path (Join-Path $RepoRoot '.specify') 'feature.json'
@@ -183,15 +245,17 @@ function Get-FeaturePathsEnv {
     #   3. Error - no feature context available
     $featureJson = Join-Path $repoRoot '.specify/feature.json'
     if ($env:SPECIFY_FEATURE_DIRECTORY) {
-        $featureDir = $env:SPECIFY_FEATURE_DIRECTORY
-        # Normalize relative paths to absolute under repo root
-        if (-not [System.IO.Path]::IsPathRooted($featureDir)) {
-            $featureDir = Join-Path $repoRoot $featureDir
+        try {
+            $featureDir = Resolve-PathWithinRoot -RepoRoot $repoRoot -CandidatePath $env:SPECIFY_FEATURE_DIRECTORY -Label 'SPECIFY_FEATURE_DIRECTORY'
+        } catch {
+            [Console]::Error.WriteLine("ERROR: $($_.Exception.Message)")
+            if ($ReturnNullOnError) { return $null }
+            exit 1
         }
         # Persist to feature.json so future sessions without the env var still
         # work - unless the caller opted out for read-only resolution (#3025).
         if (-not $noPersist) {
-            Save-FeatureJson -RepoRoot $repoRoot -FeatureDirectory $env:SPECIFY_FEATURE_DIRECTORY
+            Save-FeatureJson -RepoRoot $repoRoot -FeatureDirectory $featureDir
         }
     } elseif (Test-Path -LiteralPath $featureJson) {
         $featureJsonRaw = [System.IO.File]::ReadAllText($featureJson, [System.Text.Encoding]::UTF8)
@@ -203,10 +267,12 @@ function Get-FeaturePathsEnv {
             exit 1
         }
         if ($featureConfig.feature_directory) {
-            $featureDir = $featureConfig.feature_directory
-            # Normalize relative paths to absolute under repo root
-            if (-not [System.IO.Path]::IsPathRooted($featureDir)) {
-                $featureDir = Join-Path $repoRoot $featureDir
+            try {
+                $featureDir = Resolve-PathWithinRoot -RepoRoot $repoRoot -CandidatePath $featureConfig.feature_directory -Label 'feature.json feature_directory'
+            } catch {
+                [Console]::Error.WriteLine("ERROR: $($_.Exception.Message)")
+                if ($ReturnNullOnError) { return $null }
+                exit 1
             }
         } else {
             [Console]::Error.WriteLine("ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or ensure .specify/feature.json contains feature_directory.")
@@ -337,21 +403,43 @@ function Get-Python3Command {
     # SPECKIT_PYTHON_EXECUTABLE is the canonical override; SPECKIT_PYTHON is
     # kept as a deprecated fallback (still used by update-agent-context.sh).
     $override = if ($env:SPECKIT_PYTHON_EXECUTABLE) { $env:SPECKIT_PYTHON_EXECUTABLE } else { $env:SPECKIT_PYTHON }
-    if ($override -and (Get-Command $override -ErrorAction SilentlyContinue)) {
-        $ver = & $override --version 2>&1
-        if ($ver -match 'Python 3') {
-            & $override -c 'import yaml' *> $null
-            if ($LASTEXITCODE -eq 0) { return @($override) }
+    if ($override) {
+        # Reject PowerShell functions/aliases/scripts; resolve to a real application binary
+        # whose basename matches a standard Python interpreter name and is not in a temp dir.
+        $cmd = Get-Command -Name $override -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        $resolvedPath = if ($cmd -and $cmd.Source) { $cmd.Source } else { $null }
+        $isAllowedName = $false
+        $inTempDir = $false
+        if ($resolvedPath -and (Test-Path -LiteralPath $resolvedPath -PathType Leaf)) {
+            $fullExec = [System.IO.Path]::GetFullPath($resolvedPath)
+            $leaf = [System.IO.Path]::GetFileName($fullExec)
+            $isAllowedName = $leaf -match '^(python(3(\.\d+)?)?|py)(\.exe)?$'
+            $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('/', '\') + [System.IO.Path]::DirectorySeparatorChar
+            if ($null -ne $IsWindows) { $onWin = $IsWindows } else { $onWin = $true }
+            $cmp = if ($onWin) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+            $inTempDir = $fullExec.StartsWith($tempRoot, $cmp)
+        }
+        if ($isAllowedName -and -not $inTempDir) {
+            $ver = & $fullExec --version 2>&1
+            if ($LASTEXITCODE -eq 0 -and ($ver -join ' ') -match '^Python 3\.\d+') {
+                & $fullExec -c 'import yaml' *> $null
+                if ($LASTEXITCODE -eq 0) { return @($fullExec) }
+            }
+        } else {
+            [Console]::Error.WriteLine("WARNING: Ignoring unsafe or invalid SPECKIT_PYTHON_EXECUTABLE override: $override")
         }
     }
-    if (Get-Command python3 -ErrorAction SilentlyContinue) { return @('python3') }
-    if (Get-Command python -ErrorAction SilentlyContinue) {
-        $ver = & python --version 2>&1
-        if ($ver -match 'Python 3') { return @('python') }
+    $py3 = Get-Command -Name python3 -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($py3 -and $py3.Source) { return @($py3.Source) }
+    $py = Get-Command -Name python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($py -and $py.Source) {
+        $ver = & $py.Source --version 2>&1
+        if ($LASTEXITCODE -eq 0 -and ($ver -join ' ') -match '^Python 3\.\d+') { return @($py.Source) }
     }
-    if (Get-Command py -ErrorAction SilentlyContinue) {
-        $ver = & py -3 --version 2>&1
-        if ($ver -match 'Python 3') { return @('py', '-3') }
+    $pyLauncher = Get-Command -Name py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($pyLauncher -and $pyLauncher.Source) {
+        $ver = & $pyLauncher.Source -3 --version 2>&1
+        if ($LASTEXITCODE -eq 0 -and ($ver -join ' ') -match '^Python 3\.\d+') { return @($pyLauncher.Source, '-3') }
     }
     return $null
 }

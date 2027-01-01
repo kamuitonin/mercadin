@@ -27,7 +27,9 @@ export function createSnapshotStorage(config: ApiConfig): SnapshotStorage {
     case 'none':
       return new NoopSnapshotStorage();
     case 'local':
-      return new LocalDiskSnapshotStorage(config.snapshotLocalDir);
+      return new LocalDiskSnapshotStorage(config.snapshotLocalDir, {
+        signingKey: config.snapshotSigningKey,
+      });
     case 'gcs':
       if (!config.snapshotGcsBucket) {
         throw new Error('SNAPSHOT_GCS_BUCKET is required when SNAPSHOT_STORAGE=gcs');

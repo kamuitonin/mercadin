@@ -1,11 +1,40 @@
 import type { ProductUnit } from './types.js';
 
+function divideAndRoundHalfUpBigInt(numerator: bigint, denominator: bigint): number {
+  const isNegative = (numerator < 0n) !== (denominator < 0n);
+  const absNum = numerator < 0n ? -numerator : numerator;
+  const absDen = denominator < 0n ? -denominator : denominator;
+  const quotient = absNum / absDen;
+  const remainder = absNum % absDen;
+  const roundedAbs = remainder * 2n >= absDen ? quotient + 1n : quotient;
+  const signed = isNegative ? -roundedAbs : roundedAbs;
+  const result = Number(signed);
+  if (!Number.isSafeInteger(result)) {
+    throw new Error('Calculation result exceeds safe integer range');
+  }
+  return result === 0 ? 0 : result;
+}
+
 /**
  * Calculates the line total in integer cents from a milli-quantity and unit price in cents.
  * Uses standard half-up rounding to integer cents.
  */
 export function calculateLineTotalCents(qtyMilli: number, unitPriceCents: number): number {
-  return Math.round((qtyMilli * unitPriceCents) / 1000);
+  if (!Number.isFinite(qtyMilli) || !Number.isFinite(unitPriceCents)) {
+    throw new Error('qtyMilli and unitPriceCents must be finite numbers');
+  }
+  const product = qtyMilli * unitPriceCents;
+  if (Math.abs(product) <= Number.MAX_SAFE_INTEGER) {
+    const result = Math.round(product / 1000);
+    if (!Number.isSafeInteger(result)) {
+      throw new Error('Line total exceeds safe integer range');
+    }
+    return result === 0 ? 0 : result;
+  }
+  if (!Number.isSafeInteger(qtyMilli) || !Number.isSafeInteger(unitPriceCents)) {
+    throw new Error('Line total calculation overflows safe integer precision');
+  }
+  return divideAndRoundHalfUpBigInt(BigInt(qtyMilli) * BigInt(unitPriceCents), 1000n);
 }
 
 /**
@@ -21,7 +50,21 @@ export function calculateLineTaxCents(
   if (!isTaxable || taxRateBps <= 0 || lineSubtotalCents <= 0) {
     return 0;
   }
-  return Math.round((lineSubtotalCents * taxRateBps) / 10000);
+  if (!Number.isFinite(lineSubtotalCents) || !Number.isFinite(taxRateBps)) {
+    throw new Error('lineSubtotalCents and taxRateBps must be finite numbers');
+  }
+  const product = lineSubtotalCents * taxRateBps;
+  if (Math.abs(product) <= Number.MAX_SAFE_INTEGER) {
+    const result = Math.round(product / 10000);
+    if (!Number.isSafeInteger(result)) {
+      throw new Error('Line tax exceeds safe integer range');
+    }
+    return result === 0 ? 0 : result;
+  }
+  if (!Number.isSafeInteger(lineSubtotalCents) || !Number.isSafeInteger(taxRateBps)) {
+    throw new Error('Line tax calculation overflows safe integer precision');
+  }
+  return divideAndRoundHalfUpBigInt(BigInt(lineSubtotalCents) * BigInt(taxRateBps), 10000n);
 }
 
 /**
@@ -49,16 +92,53 @@ export function calculateWeightedAverageCostCents(
   incomingQtyMilli: number,
   incomingUnitCostCents: number,
 ): number {
+  if (
+    !Number.isFinite(currentStockMilli) ||
+    !Number.isFinite(currentCostCents) ||
+    !Number.isFinite(incomingQtyMilli) ||
+    !Number.isFinite(incomingUnitCostCents)
+  ) {
+    throw new Error('Weighted average cost inputs must be finite numbers');
+  }
   if (incomingQtyMilli <= 0) {
     throw new Error('incomingQtyMilli must be greater than zero');
   }
   if (currentStockMilli > 0) {
-    const numerator =
-      currentStockMilli * currentCostCents + incomingQtyMilli * incomingUnitCostCents;
+    const term1 = currentStockMilli * currentCostCents;
+    const term2 = incomingQtyMilli * incomingUnitCostCents;
+    const numerator = term1 + term2;
     const denominator = currentStockMilli + incomingQtyMilli;
-    return Math.round(numerator / denominator);
+    if (
+      Number.isSafeInteger(term1) &&
+      Number.isSafeInteger(term2) &&
+      Number.isSafeInteger(numerator) &&
+      Number.isSafeInteger(denominator)
+    ) {
+      const result = Math.round(numerator / denominator);
+      if (!Number.isSafeInteger(result)) {
+        throw new Error('Weighted average cost exceeds safe integer range');
+      }
+      return result === 0 ? 0 : result;
+    }
+    if (
+      !Number.isSafeInteger(currentStockMilli) ||
+      !Number.isSafeInteger(currentCostCents) ||
+      !Number.isSafeInteger(incomingQtyMilli) ||
+      !Number.isSafeInteger(incomingUnitCostCents)
+    ) {
+      throw new Error('Weighted average cost calculation overflows safe integer precision');
+    }
+    return divideAndRoundHalfUpBigInt(
+      BigInt(currentStockMilli) * BigInt(currentCostCents) +
+        BigInt(incomingQtyMilli) * BigInt(incomingUnitCostCents),
+      BigInt(currentStockMilli) + BigInt(incomingQtyMilli),
+    );
   }
-  return Math.round(incomingUnitCostCents);
+  const rounded = Math.round(incomingUnitCostCents);
+  if (!Number.isSafeInteger(rounded)) {
+    throw new Error('incomingUnitCostCents exceeds safe integer range');
+  }
+  return rounded === 0 ? 0 : rounded;
 }
 
 /**
@@ -66,7 +146,18 @@ export function calculateWeightedAverageCostCents(
  * Example: convertPackageToMilli(2, 12) => 24000
  */
 export function convertPackageToMilli(packageCount: number, unitsPerPackage: number): number {
-  return Math.round(packageCount * unitsPerPackage * 1000);
+  if (!Number.isFinite(packageCount) || !Number.isFinite(unitsPerPackage)) {
+    throw new Error('packageCount and unitsPerPackage must be finite numbers');
+  }
+  const product = packageCount * unitsPerPackage;
+  if (!Number.isFinite(product) || Math.abs(product) > Number.MAX_SAFE_INTEGER / 1000) {
+    throw new Error('Package conversion exceeds safe integer range');
+  }
+  const result = Math.round(product * 1000);
+  if (!Number.isSafeInteger(result)) {
+    throw new Error('Package conversion exceeds safe integer range');
+  }
+  return result === 0 ? 0 : result;
 }
 
 const currencyFormatterCache = new Map<string, Intl.NumberFormat>();

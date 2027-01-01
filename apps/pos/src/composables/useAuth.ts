@@ -144,35 +144,38 @@ export function provideAuth(
     currentUser.value = null;
   };
 
-  // Idle auto-lock when auth is active and autoLockMinutes > 0
+  // Terminate session immediately if user becomes deactivated; also run idle auto-lock
   watch(
     [authService, authEnabled, currentUser, autoLockMinutes],
     ([svc, enabled, user, minutes], _oldValue, onCleanup) => {
-      if (!svc || !enabled || !user || minutes <= 0) {
+      if (!svc || !enabled || !user) {
         return;
       }
 
-      const timeoutMs = minutes * 60_000;
+      if (user.isActive === false) {
+        logout();
+        return;
+      }
+
+      // Periodically refresh auth state when tab is visible/focused to pick up revocations promptly
+      let refreshTimerId: number | null = null;
+      const triggerRefresh = () => {
+        if (document.visibilityState === 'visible') {
+          void refreshAuth().catch(() => undefined);
+        }
+      };
+      const handleVisibilityChange = () => {
+        triggerRefresh();
+      };
+      const handleFocus = () => {
+        triggerRefresh();
+      };
+      refreshTimerId = window.setInterval(triggerRefresh, 30_000);
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      window.addEventListener('focus', handleFocus);
+
       let timerId: number | null = null;
       let lastActivityAt = Date.now();
-
-      const scheduleTimer = () => {
-        if (timerId !== null) {
-          window.clearTimeout(timerId);
-        }
-        timerId = window.setTimeout(() => {
-          logout();
-        }, timeoutMs);
-      };
-
-      const handleActivity = () => {
-        const now = Date.now();
-        // Throttle timer resets so high-frequency pointer moves stay cheap
-        if (now - lastActivityAt < 1000) return;
-        lastActivityAt = now;
-        scheduleTimer();
-      };
-
       const events: Array<keyof WindowEventMap> = [
         'pointerdown',
         'pointermove',
@@ -180,17 +183,47 @@ export function provideAuth(
         'touchstart',
         'wheel',
       ];
-      for (const ev of events) {
-        window.addEventListener(ev, handleActivity, { passive: true });
-      }
-      scheduleTimer();
 
-      onCleanup(() => {
+      const scheduleTimer = () => {
+        if (minutes <= 0) return;
         if (timerId !== null) {
           window.clearTimeout(timerId);
         }
+        timerId = window.setTimeout(() => {
+          logout();
+        }, minutes * 60_000);
+      };
+
+      const handleActivity = (event: Event) => {
+        // Ignore synthetic script-dispatched events so they cannot keep the session alive
+        if (!event.isTrusted) return;
+        const now = Date.now();
+        // Throttle timer resets so high-frequency pointer moves stay cheap
+        if (now - lastActivityAt < 1000) return;
+        lastActivityAt = now;
+        scheduleTimer();
+      };
+
+      if (minutes > 0) {
         for (const ev of events) {
-          window.removeEventListener(ev, handleActivity);
+          window.addEventListener(ev, handleActivity, { passive: true });
+        }
+        scheduleTimer();
+      }
+
+      onCleanup(() => {
+        if (refreshTimerId !== null) {
+          window.clearInterval(refreshTimerId);
+        }
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+        window.removeEventListener('focus', handleFocus);
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+        }
+        if (minutes > 0) {
+          for (const ev of events) {
+            window.removeEventListener(ev, handleActivity);
+          }
         }
       });
     },
@@ -202,7 +235,7 @@ export function provideAuth(
       return true;
     }
     const user = currentUser.value;
-    if (!user) {
+    if (!user || user.isActive === false) {
       return false;
     }
     if (user.role === 'owner' && OWNER_LOCKED_PERMISSIONS.includes(permission)) {
@@ -238,16 +271,11 @@ export function provideAuth(
     if (!svc) {
       throw new Error('Authentication service is unavailable');
     }
-    let credentialIds: string[] = [];
-    if (userId) {
-      const list = await svc.listBiometrics(userId);
-      credentialIds = list.map((b) => b.credentialId);
-    } else {
-      const activeUsers = await svc.listUsers({ includeInactive: false });
-      const bioUsers = activeUsers.filter((u) => u.biometricCount > 0);
-      const nested = await Promise.all(bioUsers.map((u) => svc.listBiometrics(u.id)));
-      credentialIds = nested.flat().map((b) => b.credentialId);
+    if (!userId) {
+      throw new Error('Select a user account before biometric login');
     }
+    const list = await svc.listBiometrics(userId);
+    const credentialIds = list.map((b) => b.credentialId);
     if (credentialIds.length === 0) {
       throw new Error('No biometric credentials available');
     }
@@ -311,7 +339,14 @@ export function provideAuth(
     if (!svc) {
       throw new Error('Authentication service is unavailable');
     }
-    return svc.recoverOwnerPassword(username, recoveryCode, newPassword);
+    const result = await svc.recoverOwnerPassword(
+      username,
+      recoveryCode,
+      newPassword,
+    );
+    currentUser.value = null;
+    await refreshAuth();
+    return result;
   };
 
   const value: AuthContextValue = {

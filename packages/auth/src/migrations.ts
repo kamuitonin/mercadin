@@ -77,6 +77,25 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs (actor_user_id);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON audit_logs (entity_type, entity_id);
 `,
   },
+  {
+    version: 2,
+    name: 'auth_security_hardening',
+    sql: `
+ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1;
+
+ALTER TABLE user_biometrics ADD COLUMN allowed_operations TEXT NOT NULL DEFAULT '["login","supervisor_override"]';
+
+CREATE TABLE IF NOT EXISTS auth_rate_limits (
+  scope TEXT NOT NULL,
+  target_key TEXT NOT NULL,
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  window_started_at TEXT NOT NULL,
+  locked_until TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (scope, target_key)
+);
+`,
+  },
 ];
 
 /**

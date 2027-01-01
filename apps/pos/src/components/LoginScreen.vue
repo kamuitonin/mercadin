@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { AuthUser, UserRole } from '@mercadin/auth';
 import {
   ArrowLeft,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   Fingerprint,
   Hash,
   KeyRound,
@@ -75,8 +77,49 @@ const recoveryCode = ref<string>('');
 const newPassword = ref<string>('');
 const confirmPassword = ref<string>('');
 const rotatedCode = ref<string | null>(null);
+const showRotatedCode = ref<boolean>(false);
 const savedConfirmed = ref<boolean>(false);
 const copiedCode = ref<boolean>(false);
+
+// Client-side brute-force throttle (defense in depth; canonical limit belongs in @mercadin/auth)
+const MAX_AUTH_FAILURES = 5;
+const BASE_LOCKOUT_MS = 30_000;
+const MAX_LOCKOUT_MS = 15 * 60_000;
+const authAttempts = new Map<string, { failures: number; lockUntil: number }>();
+
+function getLockoutRemainingSec(key: string): number {
+  const entry = authAttempts.get(key);
+  if (!entry) return 0;
+  const remainingMs = entry.lockUntil - Date.now();
+  return remainingMs > 0 ? Math.ceil(remainingMs / 1000) : 0;
+}
+
+function recordAuthFailure(key: string): number {
+  const prev = authAttempts.get(key) ?? { failures: 0, lockUntil: 0 };
+  const failures = prev.failures + 1;
+  let lockUntil = 0;
+  if (failures >= MAX_AUTH_FAILURES) {
+    const step = Math.min(failures - MAX_AUTH_FAILURES, 5);
+    lockUntil = Date.now() + Math.min(BASE_LOCKOUT_MS * 2 ** step, MAX_LOCKOUT_MS);
+  }
+  authAttempts.set(key, { failures, lockUntil });
+  return lockUntil > 0 ? Math.ceil((lockUntil - Date.now()) / 1000) : 0;
+}
+
+function clearAuthFailures(key: string): void {
+  authAttempts.delete(key);
+}
+
+function formatLockoutMessage(seconds: number): string {
+  return language.value === 'en'
+    ? `Too many failed attempts. Wait ${seconds}s before trying again.`
+    : `Muitas tentativas inválidas. Aguarde ${seconds}s antes de tentar novamente.`;
+}
+
+onBeforeUnmount(() => {
+  rotatedCode.value = null;
+  showRotatedCode.value = false;
+});
 
 const selectedUser = computed<AuthUser | null>(() =>
   manualEntry.value ? null : users.value.find((u) => u.id === selectedUserId.value) ?? null,
@@ -142,12 +185,21 @@ function handleModeChange(next: AuthMode) {
 async function handlePasswordSubmit() {
   const targetUsername = selectedUser.value ? selectedUser.value.username : username.value.trim();
   if (!targetUsername || !password.value) return;
+  const key = `login:${targetUsername.toLowerCase()}`;
+  const lockedSec = getLockoutRemainingSec(key);
+  if (lockedSec > 0) {
+    error.value = formatLockoutMessage(lockedSec);
+    return;
+  }
   submitting.value = true;
   error.value = null;
   try {
     await loginWithPassword(targetUsername, password.value);
+    clearAuthFailures(key);
   } catch (err) {
-    error.value = formatAuthError(language.value, err);
+    const waitSec = recordAuthFailure(key);
+    error.value =
+      waitSec > 0 ? formatLockoutMessage(waitSec) : formatAuthError(language.value, err);
     password.value = '';
   } finally {
     submitting.value = false;
@@ -156,12 +208,22 @@ async function handlePasswordSubmit() {
 
 async function handlePinSubmit(enteredPin: string) {
   if (!selectedUser.value) return;
+  const key = `login:${selectedUser.value.id}`;
+  const lockedSec = getLockoutRemainingSec(key);
+  if (lockedSec > 0) {
+    error.value = formatLockoutMessage(lockedSec);
+    pin.value = '';
+    return;
+  }
   submitting.value = true;
   error.value = null;
   try {
     await loginWithPin(selectedUser.value.id, enteredPin);
+    clearAuthFailures(key);
   } catch (err) {
-    error.value = formatAuthError(language.value, err);
+    const waitSec = recordAuthFailure(key);
+    error.value =
+      waitSec > 0 ? formatLockoutMessage(waitSec) : formatAuthError(language.value, err);
     pin.value = '';
   } finally {
     submitting.value = false;
@@ -199,6 +261,12 @@ function openRecoveryView() {
 
 async function handleRecoverySubmit() {
   error.value = null;
+  const key = `recovery:${recoveryUsername.value.trim().toLowerCase()}`;
+  const lockedSec = getLockoutRemainingSec(key);
+  if (lockedSec > 0) {
+    error.value = formatLockoutMessage(lockedSec);
+    return;
+  }
   if (newPassword.value.length < 6) {
     error.value = t('recovery.passwordTooShort');
     return;
@@ -214,10 +282,14 @@ async function handleRecoverySubmit() {
       recoveryCode.value.trim(),
       newPassword.value,
     );
+    clearAuthFailures(key);
     rotatedCode.value = result.recoveryCode;
+    showRotatedCode.value = false;
     username.value = result.owner.username;
   } catch (err) {
-    error.value = formatAuthError(language.value, err);
+    const waitSec = recordAuthFailure(key);
+    error.value =
+      waitSec > 0 ? formatLockoutMessage(waitSec) : formatAuthError(language.value, err);
   } finally {
     submitting.value = false;
   }
@@ -239,6 +311,7 @@ async function handleCopyRotatedCode() {
 function finishRecovery() {
   view.value = 'login';
   rotatedCode.value = null;
+  showRotatedCode.value = false;
   savedConfirmed.value = false;
   password.value = '';
   error.value = null;
@@ -664,23 +737,37 @@ function roleLabel(role: UserRole): string {
             </div>
 
             <div class="py-4 px-4 rounded-md bg-surface-subtle border border-dashed border-[var(--border-receipt)] text-center">
-              <p class="font-numeric text-lg font-bold tracking-widest text-ink-primary select-all break-all">
-                {{ rotatedCode }}
-              </p>
-              <button
-                type="button"
-                class="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong bg-surface-card text-xs font-medium text-ink-primary hover:bg-surface-subtle transition-colors"
-                @click="void handleCopyRotatedCode()"
+              <p
+                class="font-numeric text-lg font-bold tracking-widest text-ink-primary break-all"
+                :class="showRotatedCode ? 'select-all' : 'select-none'"
               >
-                <template v-if="copiedCode">
-                  <Check class="w-3.5 h-3.5 text-[var(--brand-accent-text)]" />
-                  {{ t('common.copied') }}
-                </template>
-                <template v-else>
-                  <Copy class="w-3.5 h-3.5" />
-                  {{ t('common.copy') }}
-                </template>
-              </button>
+                {{ showRotatedCode ? rotatedCode : '••••-••••-••••-••••' }}
+              </p>
+              <div class="mt-3 flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong bg-surface-card text-xs font-medium text-ink-primary hover:bg-surface-subtle transition-colors"
+                  @click="showRotatedCode = !showRotatedCode"
+                >
+                  <EyeOff v-if="showRotatedCode" class="w-3.5 h-3.5" />
+                  <Eye v-else class="w-3.5 h-3.5" />
+                  {{ showRotatedCode ? (language === 'en' ? 'Hide' : 'Ocultar') : (language === 'en' ? 'Show' : 'Mostrar') }}
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-strong bg-surface-card text-xs font-medium text-ink-primary hover:bg-surface-subtle transition-colors"
+                  @click="void handleCopyRotatedCode()"
+                >
+                  <template v-if="copiedCode">
+                    <Check class="w-3.5 h-3.5 text-[var(--brand-accent-text)]" />
+                    {{ t('common.copied') }}
+                  </template>
+                  <template v-else>
+                    <Copy class="w-3.5 h-3.5" />
+                    {{ t('common.copy') }}
+                  </template>
+                </button>
+              </div>
             </div>
 
             <label class="flex items-start gap-2.5 cursor-pointer text-xs text-ink-secondary">

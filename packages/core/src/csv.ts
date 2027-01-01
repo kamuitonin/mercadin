@@ -66,10 +66,27 @@ export interface CsvImportPreviewItem {
   data?: CsvImportProductData;
 }
 
+export interface ParseCsvOptions {
+  /** Maximum input size in bytes (default: 10 MiB). */
+  maxBytes?: number;
+  /** Maximum number of data rows, excluding the header row (default: 10,000). */
+  maxRows?: number;
+  /** Maximum number of columns per row (default: 100). */
+  maxColumns?: number;
+  /** Maximum length of any single cell in characters (default: 10,000). */
+  maxFieldLength?: number;
+}
+
+export const DEFAULT_MAX_CSV_BYTES = 10 * 1024 * 1024;
+export const DEFAULT_MAX_CSV_ROWS = 10_000;
+export const DEFAULT_MAX_CSV_COLUMNS = 100;
+export const DEFAULT_MAX_CSV_FIELD_LENGTH = 10_000;
+
 export interface BuildImportPreviewOptions {
   preset: CsvPreset;
   mapping: CsvColumnMapping;
   existingProducts?: ExistingProductRef[];
+  maxRows?: number;
 }
 
 export interface ExportableProduct {
@@ -224,9 +241,26 @@ function detectDelimiter(text: string): ',' | ';' {
  * Handles UTF-8 BOM, CRLF/LF/CR, quoted fields, escaped quotes (""), embedded newlines,
  * and auto-detects ',' vs ';' delimiters.
  */
-export function parseCsvText(text: string): ParsedCsv {
+export function parseCsvText(text: string, options?: ParseCsvOptions): ParsedCsv {
   if (typeof text !== 'string') {
     return { delimiter: ',', headers: [], rows: [] };
+  }
+
+  const maxBytes = options?.maxBytes ?? DEFAULT_MAX_CSV_BYTES;
+  const maxRows = options?.maxRows ?? DEFAULT_MAX_CSV_ROWS;
+  const maxColumns = options?.maxColumns ?? DEFAULT_MAX_CSV_COLUMNS;
+  const maxFieldLength = options?.maxFieldLength ?? DEFAULT_MAX_CSV_FIELD_LENGTH;
+
+  // Fast upper-bound rejection before trimming or allocating
+  if (text.length > maxBytes) {
+    throw new Error(`CSV input exceeds maximum allowed size of ${maxBytes} bytes`);
+  }
+  const byteLength =
+    typeof TextEncoder !== 'undefined'
+      ? new TextEncoder().encode(text).byteLength
+      : text.length * 3;
+  if (byteLength > maxBytes) {
+    throw new Error(`CSV input exceeds maximum allowed size of ${maxBytes} bytes`);
   }
 
   const clean = text.replace(/^\uFEFF/, '');
@@ -241,19 +275,46 @@ export function parseCsvText(text: string): ParsedCsv {
   let inQuotes = false;
   let fieldStartedQuoted = false;
 
+  const pushField = (): void => {
+    if (currentRow.length + 1 > maxColumns) {
+      throw new Error(`CSV exceeds maximum allowed column count of ${maxColumns}`);
+    }
+    currentRow.push(currentField);
+    currentField = '';
+    fieldStartedQuoted = false;
+  };
+
+  const pushRow = (): void => {
+    if (currentRow.some((cell) => cell.length > 0)) {
+      // rawRows includes the header row, so data rows = rawRows.length
+      if (rawRows.length > maxRows) {
+        throw new Error(`CSV exceeds maximum allowed row count of ${maxRows}`);
+      }
+      rawRows.push(currentRow);
+    }
+    currentRow = [];
+  };
+
+  const appendChar = (ch: string): void => {
+    if (currentField.length + ch.length > maxFieldLength) {
+      throw new Error(`CSV field exceeds maximum allowed length of ${maxFieldLength} characters`);
+    }
+    currentField += ch;
+  };
+
   for (let i = 0; i < clean.length; i++) {
     const ch = clean[i];
 
     if (inQuotes) {
       if (ch === '"') {
         if (clean[i + 1] === '"') {
-          currentField += '"';
+          appendChar('"');
           i++;
         } else {
           inQuotes = false;
         }
       } else {
-        currentField += ch;
+        appendChar(ch);
       }
       continue;
     }
@@ -265,9 +326,7 @@ export function parseCsvText(text: string): ParsedCsv {
     }
 
     if (ch === delimiter) {
-      currentRow.push(currentField);
-      currentField = '';
-      fieldStartedQuoted = false;
+      pushField();
       continue;
     }
 
@@ -275,25 +334,17 @@ export function parseCsvText(text: string): ParsedCsv {
       if (ch === '\r' && clean[i + 1] === '\n') {
         i++;
       }
-      currentRow.push(currentField);
-      currentField = '';
-      fieldStartedQuoted = false;
-
-      if (currentRow.some((cell) => cell.length > 0)) {
-        rawRows.push(currentRow);
-      }
-      currentRow = [];
+      pushField();
+      pushRow();
       continue;
     }
 
-    currentField += ch;
+    appendChar(ch);
   }
 
   // Flush final row if file does not end with a newline
-  currentRow.push(currentField);
-  if (currentRow.some((cell) => cell.length > 0)) {
-    rawRows.push(currentRow);
-  }
+  pushField();
+  pushRow();
 
   if (rawRows.length === 0) {
     return { delimiter, headers: [], rows: [] };
@@ -639,7 +690,11 @@ export function buildImportPreview(
   parsed: ParsedCsv,
   options: BuildImportPreviewOptions,
 ): CsvImportPreviewItem[] {
-  const { preset, mapping, existingProducts = [] } = options;
+  const { preset, mapping, existingProducts = [], maxRows = DEFAULT_MAX_CSV_ROWS } = options;
+
+  if (parsed.rows.length > maxRows) {
+    throw new Error(`CSV exceeds maximum allowed row count of ${maxRows}`);
+  }
 
   const bySku = new Map<string, string>();
   const byEan = new Map<string, string>();
@@ -863,7 +918,10 @@ export function buildImportPreview(
 
 function escapeCsvCell(value: string, delimiter: ',' | ';'): string {
   let safe = value;
-  if (/^[=+\-@\t\r]/.test(safe) && !/^[+-]\d+(?:[.,]\d+)?$/.test(safe)) {
+  if (
+    (/^[=+\-@\t\r]/.test(safe) || /^\s+[=+\-@]/.test(safe)) &&
+    !/^[+-]\d+(?:[.,]\d+)?$/.test(safe)
+  ) {
     safe = `'${safe}`;
   }
   if (

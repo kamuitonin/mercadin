@@ -117,6 +117,8 @@ export interface AuthConfig {
 /**
  * Safe user projection returned to UI and callers. Never exposes password/PIN hashes or salts.
  */
+export type BiometricOperation = 'login' | 'supervisor_override';
+
 export interface AuthUser {
   id: string;
   username: string;
@@ -128,6 +130,7 @@ export interface AuthUser {
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;
+  sessionVersion?: number;
 }
 
 export interface AuthActor {
@@ -135,6 +138,8 @@ export interface AuthActor {
   username: string;
   displayName: string;
   role: UserRole;
+  isActive?: boolean;
+  sessionVersion?: number;
 }
 
 export interface UserBiometric {
@@ -144,6 +149,15 @@ export interface UserBiometric {
   label: string;
   createdAt: string;
   lastUsedAt: string | null;
+  allowedOperations?: BiometricOperation[];
+}
+
+export interface RegisterBiometricOptions {
+  allowedOperations?: BiometricOperation[];
+  stepUp?: {
+    password?: string;
+    pin?: string;
+  };
 }
 
 export interface AuditLogEntry {
@@ -273,8 +287,9 @@ export interface AuthService {
     newPassword: string,
   ): Promise<RecoverOwnerPasswordResult>;
   verifySupervisorOverride(input: VerifySupervisorOverrideInput): Promise<AuthUser>;
+  verifyActorSession?(actor: AuthActor): Promise<AuthUser | null>;
 
-  listUsers(options?: ListUsersOptions): Promise<AuthUser[]>;
+  listUsers(options?: ListUsersOptions, actor?: AuthActor): Promise<AuthUser[]>;
   createUser(actor: AuthActor, input: CreateUserInput): Promise<AuthUser>;
   updateUser(actor: AuthActor, userId: string, input: UpdateUserInput): Promise<AuthUser>;
 
@@ -283,11 +298,12 @@ export interface AuthService {
     userId: string,
     credentialId: string,
     label: string,
+    options?: RegisterBiometricOptions,
   ): Promise<UserBiometric>;
-  listBiometrics(userId: string): Promise<UserBiometric[]>;
+  listBiometrics(userId: string, actor?: AuthActor): Promise<UserBiometric[]>;
   removeBiometric(actor: AuthActor, biometricId: string): Promise<void>;
 
-  getRolePermissions(): Promise<RolePermissionsMap>;
+  getRolePermissions(actor?: AuthActor): Promise<RolePermissionsMap>;
   updateRolePermissions(
     actor: AuthActor,
     role: UserRole,
@@ -295,9 +311,9 @@ export interface AuthService {
   ): Promise<RolePermissionsMap>;
   hasPermission(role: UserRole, permission: Permission): Promise<boolean>;
 
-  recordAuditLog(entry: RecordAuditLogInput): Promise<AuditLogEntry>;
-  listAuditLogs(filter?: AuditLogFilter): Promise<AuditLogPage>;
-  exportAuditLogsCsv(filter?: AuditLogFilter): Promise<string>;
+  recordAuditLog(entry: RecordAuditLogInput, actor?: AuthActor): Promise<AuditLogEntry>;
+  listAuditLogs(filter?: AuditLogFilter, actor?: AuthActor): Promise<AuditLogPage>;
+  exportAuditLogsCsv(filter?: AuditLogFilter, actor?: AuthActor): Promise<string>;
 }
 
 export interface GuardedMercadinService extends MercadinService {

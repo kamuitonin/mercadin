@@ -31,10 +31,11 @@ describe('@mercadin/core v4 saved purchases, sale editing/review & dispatch conf
       const rows = await webDb.query<{ version: number; name: string }>(
         'SELECT version, name FROM schema_migrations ORDER BY version ASC',
       );
-      expect(rows.map((r) => r.version)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(rows.map((r) => r.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
       expect(rows[3].name).toBe('saved_purchases_sale_review_dispatch');
       expect(rows[4].name).toBe('loyalty_customers_and_rewards');
       expect(rows[5].name).toBe('product_and_sale_taxes');
+      expect(rows[6].name).toBe('cash_session_drawer_methods_snapshot');
 
       const tables = await webDb.query<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('saved_purchases', 'saved_purchase_items') ORDER BY name ASC",
@@ -81,7 +82,7 @@ describe('@mercadin/core v4 saved purchases, sale editing/review & dispatch conf
       const versions = await legacyDb.query<{ version: number }>(
         'SELECT version FROM schema_migrations ORDER BY version ASC',
       );
-      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
 
       const upgradedService = createMercadinService(legacyDb);
       const sale = await upgradedService.getSaleById('sale-v3');

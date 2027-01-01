@@ -17,7 +17,7 @@ const emit = defineEmits<{
 
 type AccessTab = 'users' | 'permissions' | 'audit';
 
-const { authService, authEnabled, currentUser, enableAuth, logout } = useAuth();
+const { authService, authEnabled, currentUser, can, enableAuth, logout } = useAuth();
 const { language } = useStoreSettings();
 
 const t = (key: string, vars?: Record<string, string | number>) =>
@@ -47,7 +47,10 @@ async function handleEnableAuth(input: {
 }
 
 async function loadUsersList() {
-  if (!authService.value || !authEnabled.value) return;
+  if (!authService.value || !authEnabled.value || !can('admin.users')) {
+    allUsers.value = [];
+    return;
+  }
   usersLoading.value = true;
   try {
     allUsers.value = await authService.value.listUsers({ includeInactive: true });
@@ -61,8 +64,10 @@ async function loadUsersList() {
 watch(
   [authEnabled, activeTab],
   ([enabled, tab]) => {
-    if (enabled && (tab === 'users' || tab === 'audit')) {
+    if (enabled && (tab === 'users' || (tab === 'audit' && can('admin.users')))) {
       void loadUsersList();
+    } else if (tab === 'audit' && !can('admin.users')) {
+      allUsers.value = [];
     }
   },
   { immediate: true },

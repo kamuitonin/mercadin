@@ -112,6 +112,7 @@ interface CashSessionRow {
   difference_cents: number | null;
   status: 'open' | 'closed';
   notes: string | null;
+  cash_drawer_methods_json?: string | null;
   opened_at: string;
   closed_at: string | null;
   created_at: string;
@@ -452,9 +453,33 @@ function mapSalePayment(row: SalePaymentRow): SalePayment {
   };
 }
 
+export const MAX_BULK_IMPORT_ROWS = 5_000;
+export const MAX_QTY_MILLI = 1_000_000_000;
+export const MAX_UNIT_PRICE_CENTS = 100_000_000;
+export const MAX_CASH_CENTS = 100_000_000_00;
+export const MAX_LOYALTY_ADJUST_SPEND_DELTA_CENTS = 10_000_000;
+export const MAX_LOYALTY_ADJUST_REWARDS_DELTA = 100;
+export const MAX_CASH_MOVEMENTS_PER_SESSION_HOUR = 60;
+
+const MAX_CUSTOMER_NAME_LENGTH = 200;
+const MAX_CUSTOMER_EMAIL_LENGTH = 320;
+const MAX_CUSTOMER_PHONE_LENGTH = 50;
+const MAX_NOTES_LENGTH = 2000;
+const SIMPLE_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 function assertInteger(value: number, fieldName: string): void {
   if (!Number.isInteger(value)) {
     throw new Error(`${fieldName} must be an integer`);
+  }
+  if (!Number.isSafeInteger(value)) {
+    throw new Error(`${fieldName} must be a safe integer`);
+  }
+}
+
+function assertBoundedInteger(value: number, fieldName: string, maxAbs: number): void {
+  assertInteger(value, fieldName);
+  if (Math.abs(value) > maxAbs) {
+    throw new Error(`${fieldName} exceeds maximum allowed magnitude (${maxAbs})`);
   }
 }
 
@@ -489,6 +514,28 @@ function normalizeOptionalText(value: string | null | undefined): string | null 
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function normalizeTextWithMaxLength(
+  value: string | null | undefined,
+  maxLength: number,
+  fieldName: string,
+): string | null {
+  const normalized = normalizeOptionalText(value);
+  if (normalized === null) return null;
+  if (normalized.length > maxLength) {
+    throw new Error(`${fieldName} exceeds maximum length of ${maxLength} characters`);
+  }
+  return normalized;
+}
+
+function normalizeAndValidateEmail(raw: string | null | undefined): string | null {
+  const normalized = normalizeTextWithMaxLength(raw, MAX_CUSTOMER_EMAIL_LENGTH, 'customerEmail');
+  if (normalized === null) return null;
+  if (!SIMPLE_EMAIL_REGEX.test(normalized)) {
+    throw new Error('Invalid email format');
+  }
+  return normalized;
+}
+
 const VALID_SALE_REVIEW_STATUSES = new Set<SaleReviewStatus>([
   'pending_review',
   'validated',
@@ -510,9 +557,29 @@ const VALID_DISPATCH_CHANNELS = new Set<DispatchChannel>([
   'webhook',
 ]);
 
+const ALLOWED_REVIEW_STATUS_TRANSITIONS: Record<
+  SaleReviewStatus,
+  ReadonlySet<SaleReviewStatus>
+> = {
+  pending_review: new Set<SaleReviewStatus>(['pending_review', 'validated', 'sent']),
+  validated: new Set<SaleReviewStatus>(['validated', 'sent']),
+  sent: new Set<SaleReviewStatus>(['sent']),
+};
+
 function assertSaleReviewStatus(status: string): asserts status is SaleReviewStatus {
   if (!VALID_SALE_REVIEW_STATUSES.has(status as SaleReviewStatus)) {
     throw new Error(`Invalid sale reviewStatus: ${status}`);
+  }
+}
+
+function assertReviewStatusTransition(
+  current: SaleReviewStatus,
+  next: SaleReviewStatus,
+): void {
+  assertSaleReviewStatus(current);
+  assertSaleReviewStatus(next);
+  if (!ALLOWED_REVIEW_STATUS_TRANSITIONS[current].has(next)) {
+    throw new Error(`Invalid sale reviewStatus transition: ${current} -> ${next}`);
   }
 }
 
@@ -528,9 +595,195 @@ function assertDispatchChannel(channel: string): asserts channel is DispatchChan
   }
 }
 
-function normalizeDispatchConfig(raw: Partial<DispatchConfig> | null | undefined): DispatchConfig {
+function isPrivateOrReservedIpv4(octets: [number, number, number, number]): boolean {
+  const [a, b, c] = octets;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
+  if (a === 127) return true; // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local / metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
+  if (a >= 224) return true; // multicast & reserved (224.0.0.0/4, 240.0.0.0/4)
+  return false;
+}
+
+function parseIpv4Octets(host: string): [number, number, number, number] | null {
+  const parts = host.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return [nums[0], nums[1], nums[2], nums[3]];
+}
+
+function expandIpv6Groups(rawHost: string): number[] | null {
+  const host = rawHost.toLowerCase();
+  const zoneIdx = host.indexOf('%');
+  const clean = zoneIdx >= 0 ? host.slice(0, zoneIdx) : host;
+
+  let working = clean;
+  const lastColon = working.lastIndexOf(':');
+  if (lastColon >= 0 && working.includes('.')) {
+    const ipv4Tail = parseIpv4Octets(working.slice(lastColon + 1));
+    if (!ipv4Tail) return null;
+    const hi = ((ipv4Tail[0] << 8) | ipv4Tail[1]).toString(16);
+    const lo = ((ipv4Tail[2] << 8) | ipv4Tail[3]).toString(16);
+    working = `${working.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+
+  const halves = working.split('::');
+  if (halves.length > 2) return null;
+
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(':');
+    const out: number[] = [];
+    for (const token of tokens) {
+      if (!/^[0-9a-f]{1,4}$/.test(token)) return null;
+      out.push(Number.parseInt(token, 16));
+    }
+    return out;
+  };
+
+  if (halves.length === 1) {
+    const full = parseSide(halves[0]);
+    return full && full.length === 8 ? full : null;
+  }
+
+  const left = parseSide(halves[0]);
+  const right = parseSide(halves[1]);
+  if (!left || !right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
+function isPrivateOrReservedIpv6(host: string): boolean {
+  const groups = expandIpv6Groups(host);
+  if (!groups) return false;
+
+  const allZeroPrefix =
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0;
+
+  // Unspecified (::) and loopback (::1)
+  if (allZeroPrefix && groups[5] === 0 && groups[6] === 0 && (groups[7] === 0 || groups[7] === 1)) {
+    return true;
+  }
+
+  // IPv4-mapped (::ffff:a.b.c.d) and deprecated IPv4-compatible (::a.b.c.d)
+  if (allZeroPrefix && (groups[5] === 0xffff || groups[5] === 0)) {
+    const octets: [number, number, number, number] = [
+      (groups[6] >> 8) & 0xff,
+      groups[6] & 0xff,
+      (groups[7] >> 8) & 0xff,
+      groups[7] & 0xff,
+    ];
+    return isPrivateOrReservedIpv4(octets);
+  }
+
+  // NAT64 well-known prefix (64:ff9b::/96)
+  if (
+    groups[0] === 0x0064 &&
+    groups[1] === 0xff9b &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0
+  ) {
+    const octets: [number, number, number, number] = [
+      (groups[6] >> 8) & 0xff,
+      groups[6] & 0xff,
+      (groups[7] >> 8) & 0xff,
+      groups[7] & 0xff,
+    ];
+    return isPrivateOrReservedIpv4(octets);
+  }
+
+  // Unique local addresses (fc00::/7)
+  if ((groups[0] & 0xfe00) === 0xfc00) return true;
+  // Link-local (fe80::/10)
+  if ((groups[0] & 0xffc0) === 0xfe80) return true;
+  // Multicast (ff00::/8)
+  if ((groups[0] & 0xff00) === 0xff00) return true;
+
+  return false;
+}
+
+const BLOCKED_WEBHOOK_HOSTNAMES = new Set<string>([
+  'localhost',
+  'metadata',
+  'metadata.goog',
+  'metadata.google.internal',
+]);
+
+function validateWebhookUrl(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid webhook URL');
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Webhook URL must use http or https protocol');
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new Error('Webhook URL must not contain embedded credentials');
+  }
+
+  const rawHost = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  const host =
+    rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+
+  if (!host) {
+    throw new Error('Webhook URL must include a valid hostname');
+  }
+
+  if (
+    BLOCKED_WEBHOOK_HOSTNAMES.has(host) ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    throw new Error('Webhook URL cannot target localhost or internal hostnames');
+  }
+
+  const ipv4 = parseIpv4Octets(host);
+  if (ipv4 && isPrivateOrReservedIpv4(ipv4)) {
+    throw new Error('Webhook URL cannot target private, loopback, or reserved IP addresses');
+  }
+
+  if (host.includes(':') && isPrivateOrReservedIpv6(host)) {
+    throw new Error('Webhook URL cannot target private, loopback, or reserved IPv6 addresses');
+  }
+
+  return rawUrl;
+}
+
+function normalizeDispatchConfig(
+  raw: Partial<DispatchConfig> | null | undefined,
+  options?: { validateWebhookUrl?: boolean },
+): DispatchConfig {
+  const normalizedWebhookUrl = normalizeOptionalText(raw?.webhookUrl);
+  const webhookUrl =
+    normalizedWebhookUrl !== null && options?.validateWebhookUrl
+      ? validateWebhookUrl(normalizedWebhookUrl)
+      : normalizedWebhookUrl;
+
   return {
-    webhookUrl: normalizeOptionalText(raw?.webhookUrl),
+    webhookUrl,
     webhookAuthHeader: normalizeOptionalText(raw?.webhookAuthHeader),
     defaultEmail: normalizeOptionalText(raw?.defaultEmail),
     defaultPhone: normalizeOptionalText(raw?.defaultPhone),
@@ -662,6 +915,33 @@ async function applyExpirationIfNeeded(
     return customer;
   }
 
+  const refIso = customer.last_purchase_at ?? customer.created_at;
+  const updateResult = await tx.execute(
+    `UPDATE customers
+     SET loyalty_progress_cents = 0, loyalty_rewards_available = 0, updated_at = ?
+     WHERE id = ?
+       AND deleted_at IS NULL
+       AND loyalty_progress_cents = ?
+       AND loyalty_rewards_available = ?
+       AND (loyalty_progress_cents > 0 OR loyalty_rewards_available > 0)
+       AND COALESCE(last_purchase_at, created_at) = ?`,
+    [
+      now,
+      customer.id,
+      customer.loyalty_progress_cents,
+      customer.loyalty_rewards_available,
+      refIso,
+    ],
+  );
+
+  if (updateResult.changes === 0) {
+    const fresh = await tx.queryOne<CustomerRow>(
+      'SELECT * FROM customers WHERE id = ? AND deleted_at IS NULL',
+      [customer.id],
+    );
+    return fresh ?? customer;
+  }
+
   await tx.execute(
     `INSERT INTO loyalty_ledger (
        id, customer_id, type, spend_delta_cents, rewards_delta,
@@ -678,13 +958,6 @@ async function applyExpirationIfNeeded(
     ],
   );
 
-  await tx.execute(
-    `UPDATE customers
-     SET loyalty_progress_cents = 0, loyalty_rewards_available = 0, updated_at = ?
-     WHERE id = ?`,
-    [now, customer.id],
-  );
-
   return {
     ...customer,
     loyalty_progress_cents: 0,
@@ -695,7 +968,10 @@ async function applyExpirationIfNeeded(
 
 const STORE_CONFIG_KEY = 'store_config';
 
-function normalizeStoreSettings(raw: Partial<StoreSettings> | null | undefined): StoreSettings {
+function normalizeStoreSettings(
+  raw: Partial<StoreSettings> | null | undefined,
+  options?: { validateWebhookUrl?: boolean },
+): StoreSettings {
   const paymentMethods: PaymentMethodConfig[] =
     Array.isArray(raw?.paymentMethods) && raw.paymentMethods.length > 0
       ? raw.paymentMethods
@@ -743,7 +1019,9 @@ function normalizeStoreSettings(raw: Partial<StoreSettings> | null | undefined):
       paymentMethods.length > 0
         ? paymentMethods
         : DEFAULT_STORE_SETTINGS.paymentMethods.map((m) => ({ ...m })),
-    dispatchConfig: normalizeDispatchConfig(raw?.dispatchConfig ?? DEFAULT_DISPATCH_CONFIG),
+    dispatchConfig: normalizeDispatchConfig(raw?.dispatchConfig ?? DEFAULT_DISPATCH_CONFIG, {
+      validateWebhookUrl: options?.validateWebhookUrl,
+    }),
     loyaltyConfig: normalizeLoyaltyConfig(raw?.loyaltyConfig ?? DEFAULT_LOYALTY_CONFIG),
   };
 }
@@ -816,8 +1094,21 @@ async function computeExpectedCashCents(
     [cashSessionId],
   );
 
-  const settings = await readStoreSettings(tx);
-  const cashDrawerMethods = Array.from(getCashDrawerMethodIds(settings));
+  let cashDrawerMethods: string[] | null = null;
+  if (session.cash_drawer_methods_json) {
+    try {
+      const parsed = JSON.parse(session.cash_drawer_methods_json);
+      if (Array.isArray(parsed) && parsed.every((id) => typeof id === 'string')) {
+        cashDrawerMethods = parsed;
+      }
+    } catch {
+      cashDrawerMethods = null;
+    }
+  }
+  if (cashDrawerMethods === null) {
+    const settings = await readStoreSettings(tx);
+    cashDrawerMethods = Array.from(getCashDrawerMethodIds(settings));
+  }
 
   let cashSales = 0;
   if (cashDrawerMethods.length > 0) {
@@ -895,6 +1186,7 @@ interface PreparedPayment {
 async function prepareLineItems(
   tx: DbTransaction,
   items: CreateSaleItemInput[],
+  options?: { allowLoyaltyRewards?: boolean },
 ): Promise<{
   preparedItems: PreparedLineItem[];
   subtotalCents: number;
@@ -905,12 +1197,15 @@ async function prepareLineItems(
     throw new Error('At least one item is required');
   }
 
+  const allowLoyaltyRewards = Boolean(options?.allowLoyaltyRewards);
+  let rewardConfigMap: Map<string, LoyaltyRewardProductConfig> | null = null;
+
   const preparedItems: PreparedLineItem[] = [];
   let subtotalCents = 0;
   let totalTaxCents = 0;
 
   for (const item of items) {
-    assertInteger(item.qtyMilli, 'item.qtyMilli');
+    assertBoundedInteger(item.qtyMilli, 'item.qtyMilli', MAX_QTY_MILLI);
     if (item.qtyMilli <= 0) {
       throw new Error('item.qtyMilli must be greater than zero');
     }
@@ -922,6 +1217,26 @@ async function prepareLineItems(
       throw new Error(`Product not found: ${item.productId}`);
     }
     const isLoyaltyReward = Boolean(item.isLoyaltyReward);
+    if (isLoyaltyReward) {
+      if (!allowLoyaltyRewards) {
+        throw new Error('Loyalty reward items are only permitted when creating a sale');
+      }
+      if (rewardConfigMap === null) {
+        const settings = await readStoreSettings(tx);
+        rewardConfigMap = new Map(
+          settings.loyaltyConfig.rewardProducts.map((rp) => [rp.productId, rp]),
+        );
+      }
+      const rewardCfg = rewardConfigMap.get(item.productId);
+      if (!rewardCfg) {
+        throw new Error(`Product is not configured as a loyalty reward: ${item.productId}`);
+      }
+      if (item.qtyMilli !== rewardCfg.qtyMilli) {
+        throw new Error(
+          `Loyalty reward quantity (${item.qtyMilli}) does not match configured reward quantity (${rewardCfg.qtyMilli})`,
+        );
+      }
+    }
     const unitPriceCents = isLoyaltyReward ? 0 : product.price_cents;
     const lineTotalCents = isLoyaltyReward
       ? 0
@@ -932,6 +1247,9 @@ async function prepareLineItems(
 
     subtotalCents += lineTotalCents;
     totalTaxCents += taxCents;
+    if (!Number.isSafeInteger(subtotalCents) || !Number.isSafeInteger(totalTaxCents)) {
+      throw new Error('Sale total exceeds safe integer range');
+    }
     preparedItems.push({
       product,
       qtyMilli: item.qtyMilli,
@@ -943,11 +1261,16 @@ async function prepareLineItems(
     });
   }
 
+  const totalCents = subtotalCents + totalTaxCents;
+  if (!Number.isSafeInteger(totalCents)) {
+    throw new Error('Sale total exceeds safe integer range');
+  }
+
   return {
     preparedItems,
     subtotalCents,
     taxCents: totalTaxCents,
-    totalCents: subtotalCents + totalTaxCents,
+    totalCents,
   };
 }
 
@@ -961,6 +1284,7 @@ async function prepareSalePayments(
   }
 
   const settings = await readStoreSettings(tx);
+  const allowedMethodIds = new Set(settings.paymentMethods.map((m) => m.id));
   let paymentsTotalCents = 0;
   const preparedPayments: PreparedPayment[] = [];
 
@@ -969,7 +1293,10 @@ async function prepareSalePayments(
     if (!method) {
       throw new Error('payment.method is required');
     }
-    assertInteger(p.amountCents, 'payment.amountCents');
+    if (!allowedMethodIds.has(method)) {
+      throw new Error(`Invalid payment method: ${method}`);
+    }
+    assertBoundedInteger(p.amountCents, 'payment.amountCents', MAX_CASH_CENTS);
     if (p.amountCents <= 0) {
       throw new Error('payment.amountCents must be greater than zero');
     }
@@ -978,7 +1305,7 @@ async function prepareSalePayments(
 
     if (isCashDrawerMethod(method, settings)) {
       receivedCents = p.receivedCents ?? p.amountCents;
-      assertInteger(receivedCents, 'payment.receivedCents');
+      assertBoundedInteger(receivedCents, 'payment.receivedCents', MAX_CASH_CENTS);
       if (receivedCents < p.amountCents) {
         throw new Error('Cash received cannot be less than payment amount');
       }
@@ -989,6 +1316,9 @@ async function prepareSalePayments(
     }
 
     paymentsTotalCents += p.amountCents;
+    if (!Number.isSafeInteger(paymentsTotalCents)) {
+      throw new Error('Payments total exceeds safe integer range');
+    }
     preparedPayments.push({
       method,
       amountCents: p.amountCents,
@@ -1016,6 +1346,9 @@ async function executeCreateSaleInTx(
 
   const reviewStatus: SaleReviewStatus = input.reviewStatus ?? 'pending_review';
   assertSaleReviewStatus(reviewStatus);
+  if (reviewStatus === 'sent') {
+    throw new Error('Cannot create a sale directly with reviewStatus "sent"');
+  }
 
   const session = await tx.queryOne<CashSessionRow>(
     'SELECT * FROM cash_sessions WHERE id = ? AND deleted_at IS NULL',
@@ -1031,6 +1364,7 @@ async function executeCreateSaleInTx(
   const { preparedItems, subtotalCents, taxCents, totalCents } = await prepareLineItems(
     tx,
     input.items,
+    { allowLoyaltyRewards: true },
   );
   const rewardItems = preparedItems.filter((item) => item.isLoyaltyReward);
   const isStandaloneRewardRedemption =
@@ -1106,9 +1440,15 @@ async function executeCreateSaleInTx(
   const saleId = generateUuidV7();
   const negativeStockWarnings: NegativeStockWarning[] = [];
 
-  const customerName = normalizeOptionalText(input.customerName) ?? (customer?.name ?? null);
-  const customerEmail = normalizeOptionalText(input.customerEmail) ?? (customer?.email ?? null);
-  const customerPhone = normalizeOptionalText(input.customerPhone) ?? (customer?.phone ?? null);
+  const customerName =
+    normalizeTextWithMaxLength(input.customerName, MAX_CUSTOMER_NAME_LENGTH, 'customerName') ??
+    (customer?.name ?? null);
+  const customerEmail =
+    normalizeAndValidateEmail(input.customerEmail) ?? (customer?.email ?? null);
+  const customerPhone =
+    normalizeTextWithMaxLength(input.customerPhone, MAX_CUSTOMER_PHONE_LENGTH, 'customerPhone') ??
+    (customer?.phone ?? null);
+  const notes = normalizeTextWithMaxLength(input.notes, MAX_NOTES_LENGTH, 'notes');
 
   await tx.execute(
     `INSERT INTO sales (
@@ -1128,7 +1468,7 @@ async function executeCreateSaleInTx(
       customerName,
       customerEmail,
       customerPhone,
-      normalizeOptionalText(input.notes),
+      notes,
       reviewStatus,
       loyaltyEarnedCents,
       unlockedRewards,
@@ -1173,10 +1513,13 @@ async function executeCreateSaleInTx(
     const resultingStockMilli = currentStock - prep.qtyMilli;
     stockByProductId.set(prep.product.id, resultingStockMilli);
 
-    await tx.execute(
-      'UPDATE products SET stock_milli = ?, updated_at = ? WHERE id = ?',
+    const updateProductResult = await tx.execute(
+      'UPDATE products SET stock_milli = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
       [resultingStockMilli, now, prep.product.id],
     );
+    if (updateProductResult.changes === 0) {
+      throw new Error(`Product not found: ${prep.product.id}`);
+    }
 
     await tx.execute(
       `INSERT INTO stock_ledger (
@@ -1376,19 +1719,19 @@ export function createMercadinService(db: DbAdapter): MercadinService {
       if (!name) {
         throw new Error('Product name is required');
       }
-      assertInteger(input.priceCents, 'priceCents');
+      assertBoundedInteger(input.priceCents, 'priceCents', MAX_UNIT_PRICE_CENTS);
       if (input.priceCents < 0) {
         throw new Error('priceCents cannot be negative');
       }
       const costCents = input.costCents ?? 0;
-      assertInteger(costCents, 'costCents');
+      assertBoundedInteger(costCents, 'costCents', MAX_UNIT_PRICE_CENTS);
       if (costCents < 0) {
         throw new Error('costCents cannot be negative');
       }
       const stockMilli = input.stockMilli ?? 0;
-      assertInteger(stockMilli, 'stockMilli');
+      assertBoundedInteger(stockMilli, 'stockMilli', MAX_QTY_MILLI);
       const minStockMilli = input.minStockMilli ?? 0;
-      assertInteger(minStockMilli, 'minStockMilli');
+      assertBoundedInteger(minStockMilli, 'minStockMilli', MAX_QTY_MILLI);
 
       const id = generateUuidV7();
       const now = new Date().toISOString();
@@ -1447,12 +1790,12 @@ export function createMercadinService(db: DbAdapter): MercadinService {
         throw new Error('Product name is required');
       }
       const priceCents = input.priceCents !== undefined ? input.priceCents : existing.price_cents;
-      assertInteger(priceCents, 'priceCents');
+      assertBoundedInteger(priceCents, 'priceCents', MAX_UNIT_PRICE_CENTS);
       if (priceCents < 0) {
         throw new Error('priceCents cannot be negative');
       }
       const costCents = input.costCents !== undefined ? input.costCents : existing.cost_cents;
-      assertInteger(costCents, 'costCents');
+      assertBoundedInteger(costCents, 'costCents', MAX_UNIT_PRICE_CENTS);
       if (costCents < 0) {
         throw new Error('costCents cannot be negative');
       }
@@ -1461,7 +1804,7 @@ export function createMercadinService(db: DbAdapter): MercadinService {
       const ean = input.ean !== undefined ? normalizeEan(input.ean) : existing.ean;
       const minStockMilli =
         input.minStockMilli !== undefined ? input.minStockMilli : existing.min_stock_milli;
-      assertInteger(minStockMilli, 'minStockMilli');
+      assertBoundedInteger(minStockMilli, 'minStockMilli', MAX_QTY_MILLI);
       const isFavorite =
         input.isFavorite !== undefined ? (input.isFavorite ? 1 : 0) : existing.is_favorite;
       const imageUrl =
@@ -1570,6 +1913,12 @@ export function createMercadinService(db: DbAdapter): MercadinService {
     },
 
     async bulkImportProducts(input: BulkImportProductsInput): Promise<BulkImportProductsResult> {
+      if (!Array.isArray(input.rows)) {
+        throw new Error('rows must be an array');
+      }
+      if (input.rows.length > MAX_BULK_IMPORT_ROWS) {
+        throw new Error(`Bulk import exceeds maximum allowed row count of ${MAX_BULK_IMPORT_ROWS}`);
+      }
       const result: BulkImportProductsResult = {
         created: 0,
         updated: 0,
@@ -1623,7 +1972,7 @@ export function createMercadinService(db: DbAdapter): MercadinService {
             continue;
           }
 
-          if (!Number.isInteger(row.priceCents)) {
+          if (!Number.isSafeInteger(row.priceCents)) {
             result.errors.push({ rowIndex, message: 'priceCents must be an integer' });
             continue;
           }
@@ -1631,9 +1980,16 @@ export function createMercadinService(db: DbAdapter): MercadinService {
             result.errors.push({ rowIndex, message: 'priceCents cannot be negative' });
             continue;
           }
+          if (row.priceCents > MAX_UNIT_PRICE_CENTS) {
+            result.errors.push({
+              rowIndex,
+              message: `priceCents exceeds maximum allowed value (${MAX_UNIT_PRICE_CENTS})`,
+            });
+            continue;
+          }
 
           if (row.costCents !== undefined) {
-            if (!Number.isInteger(row.costCents)) {
+            if (!Number.isSafeInteger(row.costCents)) {
               result.errors.push({ rowIndex, message: 'costCents must be an integer' });
               continue;
             }
@@ -1641,16 +1997,41 @@ export function createMercadinService(db: DbAdapter): MercadinService {
               result.errors.push({ rowIndex, message: 'costCents cannot be negative' });
               continue;
             }
+            if (row.costCents > MAX_UNIT_PRICE_CENTS) {
+              result.errors.push({
+                rowIndex,
+                message: `costCents exceeds maximum allowed value (${MAX_UNIT_PRICE_CENTS})`,
+              });
+              continue;
+            }
           }
 
-          if (row.stockMilli !== undefined && !Number.isInteger(row.stockMilli)) {
-            result.errors.push({ rowIndex, message: 'stockMilli must be an integer' });
-            continue;
+          if (row.stockMilli !== undefined) {
+            if (!Number.isSafeInteger(row.stockMilli)) {
+              result.errors.push({ rowIndex, message: 'stockMilli must be an integer' });
+              continue;
+            }
+            if (Math.abs(row.stockMilli) > MAX_QTY_MILLI) {
+              result.errors.push({
+                rowIndex,
+                message: `stockMilli exceeds maximum allowed magnitude (${MAX_QTY_MILLI})`,
+              });
+              continue;
+            }
           }
 
-          if (row.minStockMilli !== undefined && !Number.isInteger(row.minStockMilli)) {
-            result.errors.push({ rowIndex, message: 'minStockMilli must be an integer' });
-            continue;
+          if (row.minStockMilli !== undefined) {
+            if (!Number.isSafeInteger(row.minStockMilli)) {
+              result.errors.push({ rowIndex, message: 'minStockMilli must be an integer' });
+              continue;
+            }
+            if (Math.abs(row.minStockMilli) > MAX_QTY_MILLI) {
+              result.errors.push({
+                rowIndex,
+                message: `minStockMilli exceeds maximum allowed magnitude (${MAX_QTY_MILLI})`,
+              });
+              continue;
+            }
           }
 
           if (row.unit !== undefined && row.unit !== 'un' && row.unit !== 'kg') {
@@ -1692,7 +2073,7 @@ export function createMercadinService(db: DbAdapter): MercadinService {
                SET name = ?, price_cents = ?, cost_cents = ?, stock_milli = ?, unit = ?,
                    sku = ?, ean = ?, min_stock_milli = ?, is_favorite = ?, image_url = ?,
                    updated_at = ?
-               WHERE id = ?`,
+               WHERE id = ? AND deleted_at IS NULL`,
               [
                 name,
                 row.priceCents,
@@ -1823,7 +2204,12 @@ export function createMercadinService(db: DbAdapter): MercadinService {
     async recordStockEntry(input: RecordStockEntryInput) {
       let qtyMilli: number;
       if (input.packageCount !== undefined && input.unitsPerPackage !== undefined) {
-        if (input.packageCount <= 0 || input.unitsPerPackage <= 0) {
+        if (
+          !Number.isFinite(input.packageCount) ||
+          !Number.isFinite(input.unitsPerPackage) ||
+          input.packageCount <= 0 ||
+          input.unitsPerPackage <= 0
+        ) {
           throw new Error('packageCount and unitsPerPackage must be greater than zero');
         }
         qtyMilli = convertPackageToMilli(input.packageCount, input.unitsPerPackage);
@@ -1833,11 +2219,11 @@ export function createMercadinService(db: DbAdapter): MercadinService {
         throw new Error('Either qtyMilli or packageCount + unitsPerPackage must be provided');
       }
 
-      assertInteger(qtyMilli, 'qtyMilli');
+      assertBoundedInteger(qtyMilli, 'qtyMilli', MAX_QTY_MILLI);
       if (qtyMilli <= 0) {
         throw new Error('qtyMilli must be greater than zero');
       }
-      assertInteger(input.unitCostCents, 'unitCostCents');
+      assertBoundedInteger(input.unitCostCents, 'unitCostCents', MAX_UNIT_PRICE_CENTS);
       if (input.unitCostCents < 0) {
         throw new Error('unitCostCents cannot be negative');
       }
@@ -1858,15 +2244,21 @@ export function createMercadinService(db: DbAdapter): MercadinService {
           input.unitCostCents,
         );
         const newStockMilli = productRow.stock_milli + qtyMilli;
+        if (!Number.isSafeInteger(newStockMilli)) {
+          throw new Error('Resulting stock exceeds safe integer range');
+        }
         const now = new Date().toISOString();
         const entryId = generateUuidV7();
 
-        await tx.execute(
+        const updateResult = await tx.execute(
           `UPDATE products
            SET stock_milli = ?, cost_cents = ?, updated_at = ?
-           WHERE id = ?`,
+           WHERE id = ? AND deleted_at IS NULL`,
           [newStockMilli, newCostCents, now, input.productId],
         );
+        if (updateResult.changes === 0) {
+          throw new Error(`Product not found: ${input.productId}`);
+        }
 
         await tx.execute(
           `INSERT INTO stock_ledger (
@@ -1901,7 +2293,7 @@ export function createMercadinService(db: DbAdapter): MercadinService {
     },
 
     async recordStockAdjustment(input: RecordStockAdjustmentInput) {
-      assertInteger(input.qtyDeltaMilli, 'qtyDeltaMilli');
+      assertBoundedInteger(input.qtyDeltaMilli, 'qtyDeltaMilli', MAX_QTY_MILLI);
       if (input.qtyDeltaMilli === 0) {
         throw new Error('qtyDeltaMilli cannot be zero');
       }
@@ -1920,13 +2312,19 @@ export function createMercadinService(db: DbAdapter): MercadinService {
         }
 
         const newStockMilli = productRow.stock_milli + input.qtyDeltaMilli;
+        if (!Number.isSafeInteger(newStockMilli)) {
+          throw new Error('Resulting stock exceeds safe integer range');
+        }
         const now = new Date().toISOString();
         const entryId = generateUuidV7();
 
-        await tx.execute(
-          'UPDATE products SET stock_milli = ?, updated_at = ? WHERE id = ?',
+        const updateResult = await tx.execute(
+          'UPDATE products SET stock_milli = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
           [newStockMilli, now, input.productId],
         );
+        if (updateResult.changes === 0) {
+          throw new Error(`Product not found: ${input.productId}`);
+        }
 
         await tx.execute(
           `INSERT INTO stock_ledger (
@@ -1988,7 +2386,7 @@ export function createMercadinService(db: DbAdapter): MercadinService {
     // Cash Sessions
     // -------------------------------------------------------------------------
     async openCashSession(input: OpenCashSessionInput): Promise<CashSession> {
-      assertInteger(input.openingFloatCents, 'openingFloatCents');
+      assertBoundedInteger(input.openingFloatCents, 'openingFloatCents', MAX_CASH_CENTS);
       if (input.openingFloatCents < 0) {
         throw new Error('openingFloatCents cannot be negative');
       }
@@ -2001,16 +2399,19 @@ export function createMercadinService(db: DbAdapter): MercadinService {
           throw new Error('A cash session is already open');
         }
 
+        const settings = await readStoreSettings(tx);
+        const cashDrawerMethodsJson = JSON.stringify(Array.from(getCashDrawerMethodIds(settings)));
         const id = generateUuidV7();
         const now = new Date().toISOString();
+        const notes = normalizeTextWithMaxLength(input.notes, MAX_NOTES_LENGTH, 'notes');
 
         await tx.execute(
           `INSERT INTO cash_sessions (
              id, opening_float_cents, expected_cash_cents, counted_cash_cents,
-             difference_cents, status, notes, opened_at, closed_at,
+             difference_cents, status, notes, cash_drawer_methods_json, opened_at, closed_at,
              created_at, updated_at, deleted_at
-           ) VALUES (?, ?, NULL, NULL, NULL, 'open', ?, ?, NULL, ?, ?, NULL)`,
-          [id, input.openingFloatCents, input.notes ?? null, now, now, now],
+           ) VALUES (?, ?, NULL, NULL, NULL, 'open', ?, ?, ?, NULL, ?, ?, NULL)`,
+          [id, input.openingFloatCents, notes, cashDrawerMethodsJson, now, now, now],
         );
 
         const row = await tx.queryOne<CashSessionRow>('SELECT * FROM cash_sessions WHERE id = ?', [
@@ -2028,11 +2429,11 @@ export function createMercadinService(db: DbAdapter): MercadinService {
     },
 
     async recordCashMovement(input: RecordCashMovementInput): Promise<CashMovement> {
-      assertInteger(input.amountCents, 'amountCents');
+      assertBoundedInteger(input.amountCents, 'amountCents', MAX_CASH_CENTS);
       if (input.amountCents <= 0) {
         throw new Error('amountCents must be greater than zero');
       }
-      const reason = input.reason.trim();
+      const reason = normalizeTextWithMaxLength(input.reason, MAX_NOTES_LENGTH, 'reason');
       if (!reason) {
         throw new Error('Cash movement reason is required');
       }
@@ -2047,6 +2448,19 @@ export function createMercadinService(db: DbAdapter): MercadinService {
         }
         if (session.status !== 'open') {
           throw new Error('Cannot record cash movement on a closed session');
+        }
+
+        const oneHourAgo = new Date(Date.now() - 3_600_000).toISOString();
+        const recentCountRow = await tx.queryOne<{ cnt: number }>(
+          `SELECT COUNT(*) AS cnt
+           FROM cash_movements
+           WHERE cash_session_id = ? AND deleted_at IS NULL AND created_at >= ?`,
+          [input.cashSessionId, oneHourAgo],
+        );
+        if ((recentCountRow?.cnt ?? 0) >= MAX_CASH_MOVEMENTS_PER_SESSION_HOUR) {
+          throw new Error(
+            `Cash movement rate limit exceeded (max ${MAX_CASH_MOVEMENTS_PER_SESSION_HOUR} per hour per session)`,
+          );
         }
 
         const id = generateUuidV7();
@@ -2079,7 +2493,7 @@ export function createMercadinService(db: DbAdapter): MercadinService {
     },
 
     async closeCashSession(input: CloseCashSessionInput): Promise<CashSession> {
-      assertInteger(input.countedCashCents, 'countedCashCents');
+      assertBoundedInteger(input.countedCashCents, 'countedCashCents', MAX_CASH_CENTS);
       if (input.countedCashCents < 0) {
         throw new Error('countedCashCents cannot be negative');
       }
@@ -2145,27 +2559,34 @@ export function createMercadinService(db: DbAdapter): MercadinService {
           throw new Error('Only completed sales can be updated');
         }
 
+        const currentReviewStatus: SaleReviewStatus = saleRow.review_status ?? 'pending_review';
         const nextReviewStatus: SaleReviewStatus =
-          input.reviewStatus !== undefined
-            ? input.reviewStatus
-            : (saleRow.review_status ?? 'pending_review');
-        assertSaleReviewStatus(nextReviewStatus);
+          input.reviewStatus !== undefined ? input.reviewStatus : currentReviewStatus;
+        assertReviewStatusTransition(currentReviewStatus, nextReviewStatus);
 
         const nextCustomerName =
           input.customerName !== undefined
-            ? normalizeOptionalText(input.customerName)
+            ? normalizeTextWithMaxLength(
+                input.customerName,
+                MAX_CUSTOMER_NAME_LENGTH,
+                'customerName',
+              )
             : (saleRow.customer_name ?? null);
         const nextCustomerEmail =
           input.customerEmail !== undefined
-            ? normalizeOptionalText(input.customerEmail)
+            ? normalizeAndValidateEmail(input.customerEmail)
             : (saleRow.customer_email ?? null);
         const nextCustomerPhone =
           input.customerPhone !== undefined
-            ? normalizeOptionalText(input.customerPhone)
+            ? normalizeTextWithMaxLength(
+                input.customerPhone,
+                MAX_CUSTOMER_PHONE_LENGTH,
+                'customerPhone',
+              )
             : (saleRow.customer_phone ?? null);
         const nextNotes =
           input.notes !== undefined
-            ? normalizeOptionalText(input.notes)
+            ? normalizeTextWithMaxLength(input.notes, MAX_NOTES_LENGTH, 'notes')
             : (saleRow.notes ?? null);
 
         let preparedItems: PreparedLineItem[] | null = null;
@@ -2220,10 +2641,10 @@ export function createMercadinService(db: DbAdapter): MercadinService {
             [saleId],
           );
 
-          // Restore previous stock via immutable 'estorno' ledger entries
+          // Restore previous stock via immutable 'estorno' ledger entries (skip soft-deleted products)
           for (const prev of previousItems) {
             await tx.execute(
-              'UPDATE products SET stock_milli = stock_milli + ?, updated_at = ? WHERE id = ?',
+              'UPDATE products SET stock_milli = stock_milli + ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
               [prev.qty_milli, now, prev.product_id],
             );
 
@@ -2258,10 +2679,13 @@ export function createMercadinService(db: DbAdapter): MercadinService {
               currentStock = stockByProductId.get(prep.product.id)!;
             } else {
               const freshProduct = await tx.queryOne<{ stock_milli: number }>(
-                'SELECT stock_milli FROM products WHERE id = ?',
+                'SELECT stock_milli FROM products WHERE id = ? AND deleted_at IS NULL',
                 [prep.product.id],
               );
-              currentStock = freshProduct ? freshProduct.stock_milli : prep.product.stock_milli;
+              if (!freshProduct) {
+                throw new Error(`Product not found: ${prep.product.id}`);
+              }
+              currentStock = freshProduct.stock_milli;
             }
 
             const resultingStockMilli = currentStock - prep.qtyMilli;
@@ -2290,10 +2714,13 @@ export function createMercadinService(db: DbAdapter): MercadinService {
               ],
             );
 
-            await tx.execute(
-              'UPDATE products SET stock_milli = ?, updated_at = ? WHERE id = ?',
+            const updateStockResult = await tx.execute(
+              'UPDATE products SET stock_milli = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
               [resultingStockMilli, now, prep.product.id],
             );
+            if (updateStockResult.changes === 0) {
+              throw new Error(`Product not found: ${prep.product.id}`);
+            }
 
             await tx.execute(
               `INSERT INTO stock_ledger (
@@ -2398,6 +2825,7 @@ export function createMercadinService(db: DbAdapter): MercadinService {
         if (!saleRow) {
           throw new Error(`Sale not found: ${saleId}`);
         }
+        assertReviewStatusTransition(saleRow.review_status ?? 'pending_review', reviewStatus);
 
         const now = new Date().toISOString();
         if (reviewStatus === 'sent') {
@@ -2454,7 +2882,7 @@ export function createMercadinService(db: DbAdapter): MercadinService {
 
         for (const item of itemRows) {
           await tx.execute(
-            'UPDATE products SET stock_milli = stock_milli + ?, updated_at = ? WHERE id = ?',
+            'UPDATE products SET stock_milli = stock_milli + ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
             [item.qty_milli, now, item.product_id],
           );
 
@@ -2483,11 +2911,18 @@ export function createMercadinService(db: DbAdapter): MercadinService {
           saleRow.customer_id &&
           (earnedCents > 0 || unlockedCount > 0 || redeemedCount > 0)
         ) {
-          const customer = await tx.queryOne<CustomerRow>(
-            'SELECT * FROM customers WHERE id = ?',
+          const rawCustomer = await tx.queryOne<CustomerRow>(
+            'SELECT * FROM customers WHERE id = ? AND deleted_at IS NULL',
             [saleRow.customer_id],
           );
-          if (customer) {
+          if (rawCustomer) {
+            const settings = await readStoreSettings(tx);
+            const customer = await applyExpirationIfNeeded(
+              tx,
+              rawCustomer,
+              settings.loyaltyConfig,
+              now,
+            );
             const unlockLedgerRow = await tx.queryOne<{ total_spend_delta: number | null }>(
               `SELECT SUM(spend_delta_cents) AS total_spend_delta
                FROM loyalty_ledger
@@ -2511,7 +2946,7 @@ export function createMercadinService(db: DbAdapter): MercadinService {
             );
             const nextRewardsAvailable = Math.max(
               0,
-              availableBeforeUnlockReversal - unlockedCount,
+              availableBeforeUnlockReversal - actualUnlockedReversed,
             );
 
             if (earnedCents > 0) {
@@ -2542,7 +2977,7 @@ export function createMercadinService(db: DbAdapter): MercadinService {
                   generateUuidV7(),
                   customer.id,
                   spendReversalFromUnlock,
-                  -unlockedCount,
+                  -actualUnlockedReversed,
                   saleId,
                   `Reversal unlocked reward(s) (void): ${trimmedReason}`,
                   now,
@@ -3405,108 +3840,111 @@ export function createMercadinService(db: DbAdapter): MercadinService {
     },
 
     async getCustomerProfile(customerId: string): Promise<CustomerProfile | null> {
-      const existing = await db.queryOne<CustomerRow>(
-        'SELECT * FROM customers WHERE id = ? AND deleted_at IS NULL',
-        [customerId],
-      );
-      if (!existing) return null;
+      return db.transaction(async (tx) => {
+        const existing = await tx.queryOne<CustomerRow>(
+          'SELECT * FROM customers WHERE id = ? AND deleted_at IS NULL',
+          [customerId],
+        );
+        if (!existing) return null;
 
-      const settings = await readStoreSettings(db);
-      const now = new Date().toISOString();
-      let customerRow = existing;
-      if (shouldExpireLoyalty(existing, settings.loyaltyConfig, now)) {
-        const refreshed = await db.transaction(async (tx) => {
-          const fresh = await tx.queryOne<CustomerRow>(
-            'SELECT * FROM customers WHERE id = ? AND deleted_at IS NULL',
-            [customerId],
-          );
-          if (!fresh) return null;
-          const freshSettings = await readStoreSettings(tx);
-          return applyExpirationIfNeeded(tx, fresh, freshSettings.loyaltyConfig, now);
-        });
-        if (!refreshed) return null;
-        customerRow = refreshed;
-      }
+        const settings = await readStoreSettings(tx);
+        const now = new Date().toISOString();
+        const customerRow = shouldExpireLoyalty(existing, settings.loyaltyConfig, now)
+          ? await applyExpirationIfNeeded(tx, existing, settings.loyaltyConfig, now)
+          : existing;
 
-      const saleRows = await db.query<SaleRow>(
-        `SELECT * FROM sales
-         WHERE customer_id = ? AND status = 'completed' AND deleted_at IS NULL
-         ORDER BY created_at DESC, id DESC`,
-        [customerId],
-      );
+        const activeCheck = await tx.queryOne<{ id: string }>(
+          'SELECT id FROM customers WHERE id = ? AND deleted_at IS NULL',
+          [customerId],
+        );
+        if (!activeCheck) return null;
 
-      let totalSpentCents = 0;
-      const recentSales: SaleWithDetails[] = [];
-      for (const sRow of saleRows) {
-        totalSpentCents += sRow.total_cents;
-        recentSales.push(await loadSaleWithDetails(db, sRow));
-      }
-      const purchaseCount = saleRows.length;
-      const avgTicketCents = purchaseCount > 0 ? Math.round(totalSpentCents / purchaseCount) : 0;
+        const saleRows = await tx.query<SaleRow>(
+          `SELECT * FROM sales
+           WHERE customer_id = ? AND status = 'completed' AND deleted_at IS NULL
+           ORDER BY created_at DESC, id DESC`,
+          [customerId],
+        );
 
-      const topProductRows = await db.query<{
-        product_id: string;
-        product_name: string;
-        unit: 'un' | 'kg';
-        total_qty_milli: number;
-        total_spent_cents: number;
-        purchase_count: number;
-      }>(
-        `SELECT
-           si.product_id,
-           MAX(si.product_name) AS product_name,
-           MAX(si.unit) AS unit,
-           SUM(si.qty_milli) AS total_qty_milli,
-           SUM(si.line_total_cents) AS total_spent_cents,
-           COUNT(DISTINCT si.sale_id) AS purchase_count
-         FROM sale_items si
-         INNER JOIN sales s ON s.id = si.sale_id
-         WHERE s.customer_id = ?
-           AND s.status = 'completed'
-           AND s.deleted_at IS NULL
-           AND si.deleted_at IS NULL
-         GROUP BY si.product_id
-         ORDER BY total_spent_cents DESC, total_qty_milli DESC
-         LIMIT 10`,
-        [customerId],
-      );
+        let totalSpentCents = 0;
+        const recentSales: SaleWithDetails[] = [];
+        for (const sRow of saleRows) {
+          totalSpentCents += sRow.total_cents;
+          recentSales.push(await loadSaleWithDetails(tx, sRow));
+        }
+        const purchaseCount = saleRows.length;
+        const avgTicketCents = purchaseCount > 0 ? Math.round(totalSpentCents / purchaseCount) : 0;
 
-      const topProducts: CustomerTopProduct[] = topProductRows.map((row) => ({
-        productId: row.product_id,
-        productName: row.product_name,
-        unit: row.unit,
-        totalQtyMilli: row.total_qty_milli,
-        totalSpentCents: row.total_spent_cents,
-        purchaseCount: row.purchase_count,
-      }));
+        const topProductRows = await tx.query<{
+          product_id: string;
+          product_name: string;
+          unit: 'un' | 'kg';
+          total_qty_milli: number;
+          total_spent_cents: number;
+          purchase_count: number;
+        }>(
+          `SELECT
+             si.product_id,
+             MAX(si.product_name) AS product_name,
+             MAX(si.unit) AS unit,
+             SUM(si.qty_milli) AS total_qty_milli,
+             SUM(si.line_total_cents) AS total_spent_cents,
+             COUNT(DISTINCT si.sale_id) AS purchase_count
+           FROM sale_items si
+           INNER JOIN sales s ON s.id = si.sale_id
+           WHERE s.customer_id = ?
+             AND s.status = 'completed'
+             AND s.deleted_at IS NULL
+             AND si.deleted_at IS NULL
+           GROUP BY si.product_id
+           ORDER BY total_spent_cents DESC, total_qty_milli DESC
+           LIMIT 10`,
+          [customerId],
+        );
 
-      const ledgerRows = await db.query<LoyaltyLedgerRow>(
-        `SELECT * FROM loyalty_ledger
-         WHERE customer_id = ? AND deleted_at IS NULL
-         ORDER BY created_at DESC, id DESC`,
-        [customerId],
-      );
+        const topProducts: CustomerTopProduct[] = topProductRows.map((row) => ({
+          productId: row.product_id,
+          productName: row.product_name,
+          unit: row.unit,
+          totalQtyMilli: row.total_qty_milli,
+          totalSpentCents: row.total_spent_cents,
+          purchaseCount: row.purchase_count,
+        }));
 
-      return {
-        customer: mapCustomer(customerRow),
-        totalSpentCents,
-        purchaseCount,
-        avgTicketCents,
-        topProducts,
-        recentSales,
-        loyaltyLedger: ledgerRows.map(mapLoyaltyLedger),
-      };
+        const ledgerRows = await tx.query<LoyaltyLedgerRow>(
+          `SELECT ll.*
+           FROM loyalty_ledger ll
+           INNER JOIN customers c ON c.id = ll.customer_id AND c.deleted_at IS NULL
+           WHERE ll.customer_id = ? AND ll.deleted_at IS NULL
+           ORDER BY ll.created_at DESC, ll.id DESC`,
+          [customerId],
+        );
+
+        return {
+          customer: mapCustomer(customerRow),
+          totalSpentCents,
+          purchaseCount,
+          avgTicketCents,
+          topProducts,
+          recentSales,
+          loyaltyLedger: ledgerRows.map(mapLoyaltyLedger),
+        };
+      });
     },
 
     async adjustCustomerLoyalty(input: AdjustCustomerLoyaltyInput) {
       const spendDeltaCents = input.spendDeltaCents ?? 0;
       const rewardsDelta = input.rewardsDelta ?? 0;
-      assertInteger(spendDeltaCents, 'spendDeltaCents');
-      assertInteger(rewardsDelta, 'rewardsDelta');
+      assertBoundedInteger(
+        spendDeltaCents,
+        'spendDeltaCents',
+        MAX_LOYALTY_ADJUST_SPEND_DELTA_CENTS,
+      );
+      assertBoundedInteger(rewardsDelta, 'rewardsDelta', MAX_LOYALTY_ADJUST_REWARDS_DELTA);
       if (spendDeltaCents === 0 && rewardsDelta === 0) {
         throw new Error('At least one of spendDeltaCents or rewardsDelta must be non-zero');
       }
-      const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+      const reason = normalizeTextWithMaxLength(input.reason, MAX_NOTES_LENGTH, 'reason');
       if (!reason) {
         throw new Error('Adjustment reason is required');
       }
@@ -3531,6 +3969,9 @@ export function createMercadinService(db: DbAdapter): MercadinService {
         }
         if (nextRewardsAvailable < 0) {
           throw new Error('Resulting loyalty rewards cannot be negative');
+        }
+        if (!Number.isSafeInteger(nextProgressCents) || !Number.isSafeInteger(nextRewardsAvailable)) {
+          throw new Error('Resulting loyalty balance exceeds safe integer range');
         }
 
         const entryId = generateUuidV7();
@@ -3565,19 +4006,21 @@ export function createMercadinService(db: DbAdapter): MercadinService {
     },
 
     async listLoyaltyLedger(options?: ListLoyaltyLedgerOptions): Promise<LoyaltyLedgerEntry[]> {
-      const conditions: string[] = ['deleted_at IS NULL'];
+      const conditions: string[] = ['ll.deleted_at IS NULL'];
       const params: Array<string | number> = [];
 
       if (options?.customerId) {
-        conditions.push('customer_id = ?');
+        conditions.push('ll.customer_id = ?');
         params.push(options.customerId);
       }
 
       const limitClause = options?.limit ? `LIMIT ${Math.max(1, Math.floor(options.limit))}` : '';
       const rows = await db.query<LoyaltyLedgerRow>(
-        `SELECT * FROM loyalty_ledger
+        `SELECT ll.*
+         FROM loyalty_ledger ll
+         INNER JOIN customers c ON c.id = ll.customer_id AND c.deleted_at IS NULL
          WHERE ${conditions.join(' AND ')}
-         ORDER BY created_at DESC, id DESC
+         ORDER BY ll.created_at DESC, ll.id DESC
          ${limitClause}`,
         params,
       );
@@ -3619,24 +4062,29 @@ export function createMercadinService(db: DbAdapter): MercadinService {
     async updateStoreSettings(patch: Partial<StoreSettings>): Promise<StoreSettings> {
       return db.transaction(async (tx) => {
         const current = await readStoreSettings(tx);
-        const merged = normalizeStoreSettings({
-          ...current,
-          ...patch,
-          paymentMethods: patch.paymentMethods ?? current.paymentMethods,
-          dispatchConfig:
-            patch.dispatchConfig !== undefined
-              ? { ...current.dispatchConfig, ...patch.dispatchConfig }
-              : current.dispatchConfig,
-          loyaltyConfig:
-            patch.loyaltyConfig !== undefined
-              ? {
-                  ...current.loyaltyConfig,
-                  ...patch.loyaltyConfig,
-                  rewardProducts:
-                    patch.loyaltyConfig.rewardProducts ?? current.loyaltyConfig.rewardProducts,
-                }
-              : current.loyaltyConfig,
-        });
+        const shouldValidateWebhookUrl =
+          patch.dispatchConfig !== undefined && patch.dispatchConfig.webhookUrl !== undefined;
+        const merged = normalizeStoreSettings(
+          {
+            ...current,
+            ...patch,
+            paymentMethods: patch.paymentMethods ?? current.paymentMethods,
+            dispatchConfig:
+              patch.dispatchConfig !== undefined
+                ? { ...current.dispatchConfig, ...patch.dispatchConfig }
+                : current.dispatchConfig,
+            loyaltyConfig:
+              patch.loyaltyConfig !== undefined
+                ? {
+                    ...current.loyaltyConfig,
+                    ...patch.loyaltyConfig,
+                    rewardProducts:
+                      patch.loyaltyConfig.rewardProducts ?? current.loyaltyConfig.rewardProducts,
+                  }
+                : current.loyaltyConfig,
+          },
+          { validateWebhookUrl: shouldValidateWebhookUrl },
+        );
         const now = new Date().toISOString();
         await tx.execute(
           `INSERT INTO store_settings (key, value_json, updated_at)

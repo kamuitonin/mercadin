@@ -31,6 +31,7 @@ import { useAuth } from '../composables/useAuth';
 import { useStoreSettings } from '../composables/useStoreSettings';
 import { centsToInputValue, parseBRLToCents, parseQtyToMilli } from '../lib/money';
 import { buildSimulatedAiDraft } from '../lib/simulation';
+import { validateAiProxyUrl, validateExternalHttpUrl } from '../lib/urlValidation';
 
 const API_KEY_STORAGE = 'mercadin_gemini_api_key';
 const OLLAMA_URL_STORAGE = 'mercadin_ollama_base_url';
@@ -38,12 +39,16 @@ const OLLAMA_MODEL_STORAGE = 'mercadin_ollama_model';
 const AI_PROXY_URL_STORAGE = 'mercadin_ai_proxy_url';
 const AI_PROVIDER_STORAGE = 'mercadin_ai_provider';
 
+const MAX_AI_TEXT_LENGTH = 50_000;
+const MAX_AI_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+const CONFIGURED_API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '').replace(
+  /\/$/,
+  '',
+);
+
 const DEFAULT_PROXY_ENDPOINT = (() => {
-  const base = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '').replace(
-    /\/$/,
-    '',
-  );
-  return base ? `${base}${DEFAULT_AI_PROXY_URL}` : DEFAULT_AI_PROXY_URL;
+  return CONFIGURED_API_BASE ? `${CONFIGURED_API_BASE}${DEFAULT_AI_PROXY_URL}` : DEFAULT_AI_PROXY_URL;
 })();
 
 const props = withDefaults(
@@ -118,6 +123,23 @@ function readStorage(key: string, fallback: string): string {
   }
 }
 
+function readApiKeyFromSession(): string {
+  try {
+    const sessionVal = window.sessionStorage.getItem(API_KEY_STORAGE);
+    if (sessionVal) return sessionVal;
+    // Migrate/purge any legacy plaintext API key stored in localStorage
+    const legacyVal = window.localStorage.getItem(API_KEY_STORAGE);
+    if (legacyVal) {
+      window.sessionStorage.setItem(API_KEY_STORAGE, legacyVal);
+      window.localStorage.removeItem(API_KEY_STORAGE);
+      return legacyVal;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
 const { currencySymbol, t, language } = useStoreSettings();
 const { can } = useAuth();
 const canUseAi = computed(() => can('ai.entry'));
@@ -129,7 +151,7 @@ function readInitialProvider(): AiProvider {
 }
 
 const provider = ref<AiProvider>(readInitialProvider());
-const apiKey = ref(readStorage(API_KEY_STORAGE, ''));
+const apiKey = ref(readApiKeyFromSession());
 const proxyUrl = ref(readStorage(AI_PROXY_URL_STORAGE, DEFAULT_PROXY_ENDPOINT));
 const showKey = ref(false);
 
@@ -180,8 +202,10 @@ function handleSelectProvider(next: AiProvider) {
 function handleSaveKey(val: string) {
   apiKey.value = val;
   try {
-    if (val.trim()) window.localStorage.setItem(API_KEY_STORAGE, val.trim());
-    else window.localStorage.removeItem(API_KEY_STORAGE);
+    // Store API key in sessionStorage only so it clears when the tab closes
+    window.localStorage.removeItem(API_KEY_STORAGE);
+    if (val.trim()) window.sessionStorage.setItem(API_KEY_STORAGE, val.trim());
+    else window.sessionStorage.removeItem(API_KEY_STORAGE);
   } catch {
     // ignore
   }
@@ -215,10 +239,19 @@ function handleSaveProxyUrl(val: string) {
 }
 
 async function handleTestOllama() {
+  const check = validateExternalHttpUrl(ollamaUrl.value.trim(), { allowLocalhost: true });
+  if (!check.ok || !check.url) {
+    ollamaModels.value = [];
+    ollamaStatus.value =
+      language.value === 'en'
+        ? `Invalid Ollama URL: ${check.error ?? 'blocked address'}`
+        : `URL do Ollama inválida: ${check.error ?? 'endereço bloqueado'}`;
+    return;
+  }
   testingOllama.value = true;
   ollamaStatus.value = null;
   try {
-    const res = await checkOllamaConnection({ baseUrl: ollamaUrl.value.trim() });
+    const res = await checkOllamaConnection({ baseUrl: check.url });
     if (res.ok) {
       ollamaModels.value = res.models;
       if (res.models.length > 0 && !res.models.includes(ollamaModel.value)) {
@@ -250,19 +283,80 @@ function handleLoadDemoDraft() {
 
 function handleFileChange(event: Event) {
   const input = event.target as HTMLInputElement;
-  selectedFile.value = input.files?.[0] ?? null;
+  const file = input.files?.[0] ?? null;
+  if (!file) {
+    selectedFile.value = null;
+    return;
+  }
+  if (!file.type.startsWith('image/')) {
+    error.value =
+      language.value === 'en' ? 'Select a valid image file.' : 'Selecione um arquivo de imagem válido.';
+    selectedFile.value = null;
+    input.value = '';
+    return;
+  }
+  if (file.size > MAX_AI_IMAGE_BYTES) {
+    error.value =
+      language.value === 'en'
+        ? 'Image file is too large (max 10 MB).'
+        : 'Imagem muito grande (máximo 10 MB).';
+    selectedFile.value = null;
+    input.value = '';
+    return;
+  }
+  error.value = null;
+  selectedFile.value = file;
 }
 
 async function handleExtract() {
   if (!canExtract.value) return;
   error.value = null;
+
+  let validatedOllamaUrl = '';
+  let validatedProxyUrl = '';
+  if (provider.value === 'ollama') {
+    const check = validateExternalHttpUrl(ollamaUrl.value.trim(), { allowLocalhost: true });
+    if (!check.ok || !check.url) {
+      error.value = check.error ?? 'Invalid Ollama URL.';
+      return;
+    }
+    validatedOllamaUrl = check.url;
+  } else if (provider.value === 'proxy') {
+    const check = validateAiProxyUrl(
+      proxyUrl.value.trim() || DEFAULT_PROXY_ENDPOINT,
+      CONFIGURED_API_BASE || null,
+    );
+    if (!check.ok || !check.url) {
+      error.value = check.error ?? 'Invalid AI proxy URL.';
+      return;
+    }
+    validatedProxyUrl = check.url;
+  }
+
   loading.value = true;
   try {
     const input =
       inputMode.value === 'text'
-        ? { kind: 'text' as const, text: rawText.value.trim() }
+        ? (() => {
+            const trimmedText = rawText.value.trim();
+            if (trimmedText.length > MAX_AI_TEXT_LENGTH) {
+              throw new Error(
+                language.value === 'en'
+                  ? `Text is too long (max ${MAX_AI_TEXT_LENGTH} characters).`
+                  : `Texto muito longo (máximo ${MAX_AI_TEXT_LENGTH} caracteres).`,
+              );
+            }
+            return { kind: 'text' as const, text: trimmedText };
+          })()
         : await (async () => {
             if (!selectedFile.value) throw new Error('Select a receipt image.');
+            if (selectedFile.value.size > MAX_AI_IMAGE_BYTES) {
+              throw new Error(
+                language.value === 'en'
+                  ? 'Image file is too large (max 10 MB).'
+                  : 'Imagem muito grande (máximo 10 MB).',
+              );
+            }
             const { base64, mimeType } = await readFileAsBase64(selectedFile.value);
             return { kind: 'image' as const, imageBase64: base64, mimeType };
           })();
@@ -276,7 +370,7 @@ async function handleExtract() {
       provider.value === 'ollama'
         ? await createStockEntryDraft({
             provider: 'ollama',
-            baseUrl: ollamaUrl.value.trim(),
+            baseUrl: validatedOllamaUrl,
             model: ollamaModel.value.trim() || DEFAULT_OLLAMA_MODEL,
             input,
             catalogProducts: props.products,
@@ -284,7 +378,7 @@ async function handleExtract() {
         : provider.value === 'proxy'
           ? await createStockEntryDraft({
               provider: 'proxy',
-              proxyUrl: proxyUrl.value.trim() || DEFAULT_PROXY_ENDPOINT,
+              proxyUrl: validatedProxyUrl,
               fallback: hasGeminiKey.value
                 ? { provider: 'gemini', apiKey: apiKey.value.trim() }
                 : undefined,
@@ -633,6 +727,7 @@ async function handleCommit() {
         v-if="inputMode === 'text'"
         v-model="rawText"
         rows="4"
+        :maxlength="MAX_AI_TEXT_LENGTH"
         :placeholder="t('ai.textPlaceholder')"
         class="w-full rounded-md border border-border-strong bg-surface-card px-3.5 py-3 text-sm text-ink-primary placeholder:text-ink-muted focus:border-[var(--brand-accent)] focus:outline-none"
         data-testid="ai-text-input"

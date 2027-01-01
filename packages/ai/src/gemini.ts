@@ -1,5 +1,16 @@
 import { AiMissingApiKeyError, AiProviderError, AiValidationError } from './errors.js';
 import { StockReceiptDraftSchema, type StockReceiptDraft } from './schemas.js';
+import {
+  assertMaxLength,
+  fetchWithTimeout,
+  formatExtraInstructions,
+  MAX_IMAGE_BASE64_LENGTH,
+  MAX_RESPONSE_BYTES,
+  MAX_TEXT_INPUT_LENGTH,
+  readResponseTextWithLimit,
+  sanitizeErrorBody,
+  sanitizeErrorMessage,
+} from './security.js';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -119,7 +130,7 @@ async function callGeminiAndValidate(options: {
 
   let response: Response;
   try {
-    response = await fetchFn(endpoint, {
+    response = await fetchWithTimeout(fetchFn, endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -129,16 +140,18 @@ async function callGeminiAndValidate(options: {
     });
   } catch (error) {
     throw new AiProviderError(
-      error instanceof Error ? `Network error calling Gemini API: ${error.message}` : 'Network error calling Gemini API',
+      error instanceof Error
+        ? `Network error calling Gemini API: ${sanitizeErrorMessage(error.message, [apiKey])}`
+        : 'Network error calling Gemini API',
       { cause: error }
     );
   }
 
-  const responseText = await response.text();
+  const responseText = await readResponseTextWithLimit(response, MAX_RESPONSE_BYTES, 'Gemini API');
   if (!response.ok) {
     throw new AiProviderError(
       `Gemini API returned HTTP ${response.status}`,
-      { status: response.status, providerBody: responseText }
+      { status: response.status, providerBody: sanitizeErrorBody(responseText, [apiKey]) }
     );
   }
 
@@ -147,7 +160,7 @@ async function callGeminiAndValidate(options: {
     parsedBody = JSON.parse(responseText) as GeminiResponseBody;
   } catch (error) {
     throw new AiValidationError('Gemini API response envelope was not valid JSON.', {
-      rawOutput: responseText,
+      rawOutput: sanitizeErrorBody(responseText, [apiKey]),
       cause: error,
     });
   }
@@ -155,7 +168,7 @@ async function callGeminiAndValidate(options: {
   const candidateText = parsedBody.candidates?.[0]?.content?.parts?.[0]?.text;
   if (typeof candidateText !== 'string' || candidateText.trim().length === 0) {
     throw new AiValidationError('Gemini API returned an empty candidate payload.', {
-      rawOutput: responseText,
+      rawOutput: sanitizeErrorBody(responseText, [apiKey]),
     });
   }
 
@@ -165,7 +178,7 @@ async function callGeminiAndValidate(options: {
     draftJson = JSON.parse(cleanedJson);
   } catch (error) {
     throw new AiValidationError('AI output was not valid JSON.', {
-      rawOutput: candidateText,
+      rawOutput: sanitizeErrorBody(candidateText, [apiKey]),
       cause: error,
     });
   }
@@ -174,7 +187,7 @@ async function callGeminiAndValidate(options: {
   if (!validation.success) {
     throw new AiValidationError('AI output did not match StockReceiptDraftSchema.', {
       issues: validation.error.issues,
-      rawOutput: candidateText,
+      rawOutput: sanitizeErrorBody(candidateText, [apiKey]),
     });
   }
 
@@ -189,6 +202,7 @@ export async function extractStockFromText(
   if (!text) {
     throw new AiValidationError('Input text for stock extraction must not be empty.');
   }
+  assertMaxLength(text, MAX_TEXT_INPUT_LENGTH, 'text');
 
   return callGeminiAndValidate({
     apiKey,
@@ -215,9 +229,11 @@ export async function extractStockFromImage(
   if (!mimeType) {
     throw new AiValidationError('mimeType must not be empty.');
   }
+  assertMaxLength(imageBase64, MAX_IMAGE_BASE64_LENGTH, 'imageBase64');
 
-  const prompt = options.extraInstructions?.trim()
-    ? `Extract stock entry items from this receipt image. Extra instructions: ${options.extraInstructions.trim()}`
+  const formattedExtra = formatExtraInstructions(options.extraInstructions);
+  const prompt = formattedExtra
+    ? `Extract stock entry items from this receipt image.\n${formattedExtra}`
     : 'Extract stock entry items from this receipt image.';
 
   return callGeminiAndValidate({

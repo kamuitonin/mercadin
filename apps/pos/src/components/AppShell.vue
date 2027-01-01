@@ -255,13 +255,29 @@ function notify(message: string, tone: ToastTone = 'success') {
 }
 
 async function refreshAll() {
+  if (authLoading.value || requiresLogin.value) {
+    products.value = [];
+    openSession.value = null;
+    recentSales.value = [];
+    savedPurchases.value = [];
+    return;
+  }
   const currentSeq = ++refreshSeq;
   const svc = props.service;
+  const canProducts = can('products.view');
+  const canCash = can('cash.open_close') || can('cash.movements');
+  const canSales =
+    can('pos.sell') || can('pos.void_sale') || can('summary.view_sales');
+  const canDrafts = can('pos.sell');
   const [prods, session, sales, drafts] = await Promise.all([
-    svc.listProducts(),
-    svc.getOpenCashSession(),
-    svc.listSales({ limit: 30 }),
-    svc.listSavedPurchases({ status: 'draft' }),
+    canProducts ? svc.listProducts() : Promise.resolve<Product[]>([]),
+    canCash ? svc.getOpenCashSession() : Promise.resolve<CashSession | null>(null),
+    canSales
+      ? svc.listSales({ limit: 30 })
+      : Promise.resolve<SaleWithDetails[]>([]),
+    canDrafts
+      ? svc.listSavedPurchases({ status: 'draft' })
+      : Promise.resolve<SavedPurchaseWithItems[]>([]),
   ]);
   if (currentSeq !== refreshSeq) return;
   products.value = prods;
@@ -272,7 +288,7 @@ async function refreshAll() {
 }
 
 watch(
-  () => props.service,
+  [() => props.service, authLoading, requiresLogin, () => currentUser.value?.id],
   () => {
     void refreshAll();
   },

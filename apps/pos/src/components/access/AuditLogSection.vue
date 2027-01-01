@@ -38,6 +38,7 @@ const t = (key: string, vars?: Record<string, string | number>) =>
 
 const canViewAudit = computed(() => can('audit.view'));
 const canExportAudit = computed(() => can('audit.export'));
+const canManageUsers = computed(() => can('admin.users'));
 
 const auditItems = ref<AuditLogEntry[]>([]);
 const auditTotal = ref<number>(0);
@@ -195,7 +196,7 @@ async function handleExportAuditCsv() {
           </div>
         </div>
 
-        <div>
+        <div v-if="canManageUsers">
           <label
             for="audit-filter-user"
             class="block text-[10px] font-semibold uppercase tracking-wider text-ink-muted mb-1"

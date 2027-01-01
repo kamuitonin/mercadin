@@ -14,6 +14,7 @@ import type { ApiConfig } from './config.js';
 import type { Logger } from './logger.js';
 import {
   applySecurityHeaders,
+  DailyQuota,
   getClientIp,
   handleCors,
   HttpError,
@@ -155,19 +156,35 @@ export function createApiServer(options: ApiServerOptions): http.Server {
   const { config, db, service, storage, logger } = options;
   const dbPath = options.dbPath ?? config.databasePath;
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
-  const startedAt = Date.now();
   const staticRoot = config.staticDir ? path.resolve(config.staticDir) : null;
 
   const generalLimiter = new RateLimiter(config.rateLimitWindowMs, config.rateLimitMax);
+  const healthLimiter = new RateLimiter(config.rateLimitWindowMs, config.rateLimitMax);
+  const staticLimiter = new RateLimiter(
+    config.rateLimitWindowMs,
+    Math.max(config.rateLimitMax, 120),
+  );
   const sensitiveLimiter = new RateLimiter(
     config.rateLimitWindowMs,
     config.rateLimitSensitiveMax,
   );
+  const snapshotAuthFailLimiter = new RateLimiter(
+    config.rateLimitWindowMs,
+    config.rateLimitSensitiveMax,
+  );
+  const snapshotAdminLimiter = new RateLimiter(
+    config.rateLimitWindowMs,
+    config.rateLimitSensitiveMax,
+  );
   const aiLimiter = new RateLimiter(config.rateLimitWindowMs, config.aiRateLimitMax);
+  const aiDailyQuota = new DailyQuota(config.aiDailyQuotaMax);
   const featureRequestLimiter = new RateLimiter(
     config.rateLimitWindowMs,
     config.featureRequestRateLimitMax,
   );
+
+  const clientIpFor = (req: IncomingMessage): string =>
+    getClientIp(req, config.trustProxy, config.trustProxyHops);
 
   const checkRateLimit = (
     res: ServerResponse,
@@ -185,11 +202,9 @@ export function createApiServer(options: ApiServerOptions): http.Server {
     return true;
   };
 
-  const requireSnapshotAuth = (req: IncomingMessage, res: ServerResponse): boolean => {
+  const requireAdminAuth = (req: IncomingMessage, res: ServerResponse, disabledMessage: string): boolean => {
     if (!config.apiAdminToken) {
-      sendJson(res, 503, {
-        error: 'Snapshot API disabled (API_ADMIN_TOKEN not configured)',
-      });
+      sendJson(res, 503, { error: disabledMessage });
       return false;
     }
     if (!verifyBearerToken(req.headers.authorization, config.apiAdminToken)) {
@@ -197,6 +212,26 @@ export function createApiServer(options: ApiServerOptions): http.Server {
       return false;
     }
     return true;
+  };
+
+  const requireSnapshotAuth = (req: IncomingMessage, res: ServerResponse, clientIp: string): boolean => {
+    if (!config.apiAdminToken) {
+      if (!checkRateLimit(res, snapshotAuthFailLimiter, `snap-disabled:${clientIp}`)) {
+        return false;
+      }
+      sendJson(res, 503, {
+        error: 'Snapshot API disabled (API_ADMIN_TOKEN not configured)',
+      });
+      return false;
+    }
+    if (!verifyBearerToken(req.headers.authorization, config.apiAdminToken)) {
+      if (!checkRateLimit(res, snapshotAuthFailLimiter, `snap-fail:${clientIp}`)) {
+        return false;
+      }
+      sendJson(res, 401, { error: 'Unauthorized' });
+      return false;
+    }
+    return checkRateLimit(res, snapshotAdminLimiter, 'snap:admin');
   };
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -211,7 +246,7 @@ export function createApiServer(options: ApiServerOptions): http.Server {
     const method = req.method ?? 'GET';
     const rawUrl = req.url ?? '/';
     const rawPath = rawUrl.split('?')[0] ?? '/';
-    const parsedUrl = new URL(rawUrl, `http://${req.headers.host ?? 'localhost'}`);
+    const parsedUrl = new URL(rawUrl, 'http://localhost');
     const pathname = parsedUrl.pathname;
     const isApiOrHealth = pathname === '/health' || pathname.startsWith('/api/');
 
@@ -232,40 +267,59 @@ export function createApiServer(options: ApiServerOptions): http.Server {
     }
 
     try {
-      // Health check (unauthenticated, lightweight DB ping)
+      // Health check (unauthenticated, rate-limited, lightweight DB ping)
       if (pathname === '/health' && method === 'GET') {
+        const clientIp = clientIpFor(req);
+        if (!checkRateLimit(res, healthLimiter, `health:${clientIp}`)) {
+          return;
+        }
         try {
           await db.queryOne<{ ok: number }>('SELECT 1 AS ok');
           sendJson(res, 200, {
             status: 'ok',
             service: '@mercadin/api',
-            version: API_VERSION,
             db: 'ok',
-            storage: storage.name,
-            uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
           });
         } catch (err) {
           logger.error('health_check_failed', { error: err });
           sendJson(res, 503, {
             status: 'error',
             service: '@mercadin/api',
-            version: API_VERSION,
             db: 'error',
-            storage: storage.name,
           });
         }
         return;
       }
 
       if (pathname.startsWith('/api/')) {
-        const clientIp = getClientIp(req, config.trustProxy);
+        const clientIp = clientIpFor(req);
+
+        // Snapshot routes use dedicated rate-limit buckets isolated from general/mutation traffic.
+        if (pathname === '/api/v1/snapshots' && method === 'GET') {
+          if (!requireSnapshotAuth(req, res, clientIp)) return;
+          const snapshots = await storage.listSnapshots();
+          sendJson(res, 200, { snapshots });
+          return;
+        }
+
+        if (pathname === '/api/v1/snapshots' && method === 'POST') {
+          if (!requireSnapshotAuth(req, res, clientIp)) return;
+          if (dbPath === ':memory:') {
+            sendJson(res, 400, { error: 'Cannot snapshot an in-memory database' });
+            return;
+          }
+          await db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+          const data = await fs.readFile(dbPath);
+          const meta = await storage.saveSnapshot(data, 'manual');
+          sendJson(res, 201, { snapshot: meta });
+          return;
+        }
+
         if (!checkRateLimit(res, generalLimiter, `gen:${clientIp}`)) {
           return;
         }
 
-        const isSensitive =
-          pathname === '/api/v1/snapshots' ||
-          (method !== 'GET' && method !== 'HEAD');
+        const isSensitive = method !== 'GET' && method !== 'HEAD';
         if (isSensitive && !checkRateLimit(res, sensitiveLimiter, `sens:${clientIp}`)) {
           return;
         }
@@ -273,11 +327,7 @@ export function createApiServer(options: ApiServerOptions): http.Server {
         if (pathname === '/api/v1/info' && method === 'GET') {
           sendJson(res, 200, {
             name: '@mercadin/api',
-            version: API_VERSION,
-            storage: storage.name,
-            authProtectedSnapshots: Boolean(config.apiAdminToken),
             aiProxyEnabled: Boolean(config.geminiApiKey),
-            aiProxyModel: config.geminiApiKey ? config.geminiModel : null,
             featureRequestsEnabled: Boolean(config.githubIssuesToken && config.githubIssuesRepo),
           });
           return;
@@ -293,10 +343,23 @@ export function createApiServer(options: ApiServerOptions): http.Server {
             });
             return;
           }
+          if (
+            config.aiProxyRequireAuth &&
+            !requireAdminAuth(req, res, 'AI proxy authentication enabled but API_ADMIN_TOKEN is not configured')
+          ) {
+            return;
+          }
           const rawBody = await readJsonBody(req, 8_000_000);
           const parsedBody = AiExtractBodySchema.safeParse(rawBody);
           if (!parsedBody.success) {
             sendJson(res, 400, { error: formatZodError(parsedBody.error) });
+            return;
+          }
+          const quotaResult = aiDailyQuota.check();
+          if (!quotaResult.allowed) {
+            const retryAfter = Math.max(1, Math.ceil((quotaResult.resetAtMs - Date.now()) / 1000));
+            res.setHeader('Retry-After', String(retryAfter));
+            sendJson(res, 429, { error: 'Daily AI proxy quota exceeded' });
             return;
           }
           try {
@@ -456,32 +519,16 @@ export function createApiServer(options: ApiServerOptions): http.Server {
           return;
         }
 
-        if (pathname === '/api/v1/snapshots' && method === 'GET') {
-          if (!requireSnapshotAuth(req, res)) return;
-          const snapshots = await storage.listSnapshots();
-          sendJson(res, 200, { snapshots });
-          return;
-        }
-
-        if (pathname === '/api/v1/snapshots' && method === 'POST') {
-          if (!requireSnapshotAuth(req, res)) return;
-          if (dbPath === ':memory:') {
-            sendJson(res, 400, { error: 'Cannot snapshot an in-memory database' });
-            return;
-          }
-          await db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-          const data = await fs.readFile(dbPath);
-          const meta = await storage.saveSnapshot(data, 'manual');
-          sendJson(res, 201, { snapshot: meta });
-          return;
-        }
-
         sendJson(res, 404, { error: 'Not found' });
         return;
       }
 
       // Optional static SPA serving
       if (staticRoot && (method === 'GET' || method === 'HEAD')) {
+        const clientIp = clientIpFor(req);
+        if (!checkRateLimit(res, staticLimiter, `static:${clientIp}`)) {
+          return;
+        }
         const candidate = resolveStaticFile(staticRoot, rawPath);
         if (!candidate) {
           sendJson(res, 400, { error: 'Invalid path' });
@@ -491,8 +538,8 @@ export function createApiServer(options: ApiServerOptions): http.Server {
         let filePath = candidate;
         let isSpaFallback = false;
         try {
-          const stat = await fs.stat(filePath);
-          if (!stat.isFile()) {
+          const stat = await fs.lstat(filePath);
+          if (stat.isSymbolicLink() || !stat.isFile()) {
             filePath = path.join(staticRoot, 'index.html');
             isSpaFallback = true;
           }
@@ -502,7 +549,14 @@ export function createApiServer(options: ApiServerOptions): http.Server {
         }
 
         try {
-          const content = await fs.readFile(filePath);
+          const realRoot = await fs.realpath(staticRoot);
+          const realFile = await fs.realpath(filePath);
+          const rootWithSep = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
+          if (!realFile.startsWith(rootWithSep)) {
+            sendJson(res, 400, { error: 'Invalid path' });
+            return;
+          }
+          const content = await fs.readFile(realFile);
           const ext = path.extname(filePath).toLowerCase();
           const isHtml = isSpaFallback || ext === '.html';
           applySecurityHeaders(res, isHtml);
@@ -536,7 +590,20 @@ export function createApiServer(options: ApiServerOptions): http.Server {
     }
   };
 
-  return http.createServer((req, res) => {
+  const server = http.createServer((req, res) => {
     void handleRequest(req, res);
   });
+
+  server.on('close', () => {
+    generalLimiter.dispose();
+    healthLimiter.dispose();
+    staticLimiter.dispose();
+    sensitiveLimiter.dispose();
+    snapshotAuthFailLimiter.dispose();
+    snapshotAdminLimiter.dispose();
+    aiLimiter.dispose();
+    featureRequestLimiter.dispose();
+  });
+
+  return server;
 }

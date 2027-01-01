@@ -1,4 +1,5 @@
 import { formatQtyMilli, type ProductUnit, type SaleWithDetails } from '@mercadin/core';
+import { buildSafeWebhookHeaders, validateExternalHttpUrl } from './urlValidation';
 
 export interface DispatchItemSummary {
   productName: string;
@@ -81,6 +82,8 @@ export type DispatchChannelKind = 'webhook' | 'email' | 'sms' | 'whatsapp';
 
 export interface SendViaWebhookParams {
   config: WebhookDispatchConfig;
+  /** Optional live config reader to abort if webhook settings changed or were revoked before send. */
+  getCurrentConfig?: () => WebhookDispatchConfig | null | undefined;
   channel: DispatchChannelKind;
   recipient?: string | null;
   subject?: string;
@@ -508,52 +511,50 @@ export async function shareSummaryNative(params: {
 }
 
 function validateWebhookUrl(rawUrl: string | null | undefined): string | null {
-  const trimmed = rawUrl?.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return null;
-    }
-    return parsed.toString();
-  } catch {
-    return null;
-  }
-}
-
-function buildWebhookHeaders(authHeader: string | null | undefined): Record<string, string> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  const trimmed = authHeader?.trim();
-  if (!trimmed) return headers;
-
-  const colonIndex = trimmed.indexOf(':');
-  if (colonIndex > 0) {
-    const headerName = trimmed.slice(0, colonIndex).trim();
-    const headerValue = trimmed.slice(colonIndex + 1).trim();
-    if (headerName.length > 0 && headerValue.length > 0) {
-      headers[headerName] = headerValue;
-      return headers;
-    }
-  }
-
-  headers.Authorization = trimmed;
-  return headers;
+  const res = validateExternalHttpUrl(rawUrl, { allowLocalhost: false });
+  return res.ok ? (res.url ?? null) : null;
 }
 
 export async function sendViaWebhook(
   params: SendViaWebhookParams,
 ): Promise<SendViaWebhookResult> {
-  const url = validateWebhookUrl(params.config.webhookUrl);
-  if (!url) {
+  // Re-check live config if provided to prevent using revoked/rotated webhook settings
+  const effectiveConfig = params.getCurrentConfig ? params.getCurrentConfig() : params.config;
+  if (!effectiveConfig) {
     return {
       ok: false,
-      error: 'Webhook URL is missing or must start with http:// or https://',
+      error: 'Webhook configuration was revoked before dispatch.',
+    };
+  }
+  if (
+    params.getCurrentConfig &&
+    ((effectiveConfig.webhookUrl?.trim() ?? null) !== (params.config.webhookUrl?.trim() ?? null) ||
+      (effectiveConfig.webhookAuthHeader?.trim() ?? null) !==
+        (params.config.webhookAuthHeader?.trim() ?? null))
+  ) {
+    return {
+      ok: false,
+      error: 'Webhook configuration changed before dispatch. Please retry.',
     };
   }
 
-  const headers = buildWebhookHeaders(params.config.webhookAuthHeader);
+  const url = validateWebhookUrl(effectiveConfig.webhookUrl);
+  if (!url) {
+    return {
+      ok: false,
+      error: 'Webhook URL is missing, invalid, or points to a blocked internal/private address.',
+    };
+  }
+
+  const { headers, error: headerError } = buildSafeWebhookHeaders(
+    effectiveConfig.webhookAuthHeader,
+  );
+  if (headerError) {
+    return {
+      ok: false,
+      error: headerError,
+    };
+  }
   const totalCents = params.entries.reduce((sum, entry) => sum + entry.totalCents, 0);
 
   const payload = {

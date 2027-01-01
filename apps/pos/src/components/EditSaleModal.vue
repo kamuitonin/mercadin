@@ -64,6 +64,12 @@ const { formatMoney, settings, getPaymentMethodMeta, language, t } = useStoreSet
 const locale = computed(() => (language.value === 'en' ? 'en-US' : 'pt-BR'));
 const productSearchInputRef = ref<HTMLInputElement | null>(null);
 
+const MAX_CUSTOMER_NAME_LENGTH = 200;
+const MAX_CUSTOMER_EMAIL_LENGTH = 200;
+const MAX_CUSTOMER_PHONE_LENGTH = 50;
+const MAX_NOTES_LENGTH = 1000;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 function normalizeOptional(value: string): string | null {
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
@@ -462,11 +468,48 @@ const handleSubmit = async () => {
     return;
   }
 
+  const normalizedName = normalizeOptional(customerName.value);
+  const normalizedEmail = normalizeOptional(customerEmail.value);
+  const normalizedPhone = normalizeOptional(customerPhone.value);
+  const normalizedNotes = normalizeOptional(notes.value);
+
+  if (normalizedName && normalizedName.length > MAX_CUSTOMER_NAME_LENGTH) {
+    error.value =
+      language.value === 'en'
+        ? `Customer name must be at most ${MAX_CUSTOMER_NAME_LENGTH} characters.`
+        : `Nome do cliente deve ter no máximo ${MAX_CUSTOMER_NAME_LENGTH} caracteres.`;
+    return;
+  }
+  if (
+    normalizedEmail &&
+    (normalizedEmail.length > MAX_CUSTOMER_EMAIL_LENGTH || !EMAIL_PATTERN.test(normalizedEmail))
+  ) {
+    error.value =
+      language.value === 'en'
+        ? 'Enter a valid customer email address.'
+        : 'Informe um e-mail de cliente válido.';
+    return;
+  }
+  if (normalizedPhone && normalizedPhone.length > MAX_CUSTOMER_PHONE_LENGTH) {
+    error.value =
+      language.value === 'en'
+        ? `Customer phone must be at most ${MAX_CUSTOMER_PHONE_LENGTH} characters.`
+        : `Telefone do cliente deve ter no máximo ${MAX_CUSTOMER_PHONE_LENGTH} caracteres.`;
+    return;
+  }
+  if (normalizedNotes && normalizedNotes.length > MAX_NOTES_LENGTH) {
+    error.value =
+      language.value === 'en'
+        ? `Notes must be at most ${MAX_NOTES_LENGTH} characters.`
+        : `Observações devem ter no máximo ${MAX_NOTES_LENGTH} caracteres.`;
+    return;
+  }
+
   const input: UpdateSaleInput = {
-    customerName: normalizeOptional(customerName.value),
-    customerEmail: normalizeOptional(customerEmail.value),
-    customerPhone: normalizeOptional(customerPhone.value),
-    notes: normalizeOptional(notes.value),
+    customerName: normalizedName,
+    customerEmail: normalizedEmail,
+    customerPhone: normalizedPhone,
+    notes: normalizedNotes,
     payments: validatedPayments,
   };
 
@@ -723,6 +766,7 @@ const handleSubmit = async () => {
               <input
                 v-model="customerName"
                 type="text"
+                :maxlength="MAX_CUSTOMER_NAME_LENGTH"
                 :placeholder="t('savedModal.customerNamePlaceholder')"
                 class="w-full rounded-lg border border-border-hairline bg-surface-card px-3 py-1.5 text-sm text-ink-primary placeholder:text-ink-muted focus:border-[var(--brand-accent)] focus:outline-none focus:ring-1 focus:ring-[var(--brand-accent)]"
               />
@@ -736,6 +780,7 @@ const handleSubmit = async () => {
                 <input
                   v-model="customerEmail"
                   type="email"
+                  :maxlength="MAX_CUSTOMER_EMAIL_LENGTH"
                   :placeholder="t('savedModal.customerEmailPlaceholder')"
                   class="w-full rounded-lg border border-border-hairline bg-surface-card px-3 py-1.5 text-sm text-ink-primary placeholder:text-ink-muted focus:border-[var(--brand-accent)] focus:outline-none focus:ring-1 focus:ring-[var(--brand-accent)]"
                 />
@@ -747,6 +792,7 @@ const handleSubmit = async () => {
                 <input
                   v-model="customerPhone"
                   type="tel"
+                  :maxlength="MAX_CUSTOMER_PHONE_LENGTH"
                   :placeholder="t('savedModal.customerPhonePlaceholder')"
                   class="w-full rounded-lg border border-border-hairline bg-surface-card px-3 py-1.5 text-sm text-ink-primary placeholder:text-ink-muted focus:border-[var(--brand-accent)] focus:outline-none focus:ring-1 focus:ring-[var(--brand-accent)]"
                 />
@@ -760,6 +806,7 @@ const handleSubmit = async () => {
               <textarea
                 v-model="notes"
                 rows="2"
+                :maxlength="MAX_NOTES_LENGTH"
                 :placeholder="t('savedModal.notesPlaceholder')"
                 class="w-full resize-none rounded-lg border border-border-hairline bg-surface-card px-3 py-1.5 text-sm text-ink-primary placeholder:text-ink-muted focus:border-[var(--brand-accent)] focus:outline-none focus:ring-1 focus:ring-[var(--brand-accent)]"
               />

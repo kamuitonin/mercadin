@@ -58,6 +58,17 @@ const MAPPING_FIELDS: Array<{ key: CsvCanonicalField; labelKey: TranslationKey }
   { key: 'imageUrl', labelKey: 'csv.fieldImageUrl' },
 ];
 
+const MAX_CSV_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
+const MAX_CSV_ROWS = 5000;
+
+function sanitizeCsvCellValue(value: string | null | undefined): string | null | undefined {
+  if (typeof value !== 'string') return value;
+  if (/^[=+\-@\t\r]/.test(value)) {
+    return `'${value}`;
+  }
+  return value;
+}
+
 function triggerCsvDownload(filename: string, csvContent: string) {
   const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -168,11 +179,31 @@ const processFile = async (file: File) => {
     emit('notify', t('csv.invalidFileType'), 'error');
     return;
   }
+  if (file.size > MAX_CSV_FILE_BYTES) {
+    emit(
+      'notify',
+      language.value === 'en'
+        ? 'CSV file is too large (max 5 MB).'
+        : 'Arquivo CSV muito grande (máximo 5 MB).',
+      'error',
+    );
+    return;
+  }
   try {
     const text = await file.text();
     const result = parseCsvText(text);
     if (result.headers.length === 0 || result.rows.length === 0) {
       emit('notify', t('csv.emptyCsv'), 'warning');
+      return;
+    }
+    if (result.rows.length > MAX_CSV_ROWS) {
+      emit(
+        'notify',
+        language.value === 'en'
+          ? `CSV has too many rows (max ${MAX_CSV_ROWS}).`
+          : `CSV possui linhas demais (máximo ${MAX_CSV_ROWS}).`,
+        'error',
+      );
       return;
     }
     const detected = detectCsvPreset(result.headers);
@@ -232,7 +263,16 @@ const handleReset = () => {
 const handleCommit = async () => {
   const validRows = preview.value
     .filter((item) => item.status !== 'error' && item.data)
-    .map((item) => item.data!);
+    .map((item) => {
+      const row = item.data!;
+      return {
+        ...row,
+        name: sanitizeCsvCellValue(row.name) ?? row.name,
+        sku: sanitizeCsvCellValue(row.sku),
+        ean: sanitizeCsvCellValue(row.ean),
+        imageUrl: sanitizeCsvCellValue(row.imageUrl),
+      };
+    });
 
   if (validRows.length === 0 || stats.value.actionableCount === 0) {
     emit('notify', t('csv.noValidRows'), 'warning');

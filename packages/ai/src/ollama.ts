@@ -1,6 +1,18 @@
 import { AiProviderError, AiValidationError } from './errors.js';
 import type { FetchLike } from './gemini.js';
 import { StockReceiptDraftSchema, type StockReceiptDraft } from './schemas.js';
+import {
+  assertMaxLength,
+  fetchWithTimeout,
+  formatExtraInstructions,
+  MAX_IMAGE_BASE64_LENGTH,
+  MAX_RESPONSE_BYTES,
+  MAX_TEXT_INPUT_LENGTH,
+  readResponseTextWithLimit,
+  sanitizeErrorBody,
+  sanitizeErrorMessage,
+  validateOllamaBaseUrl,
+} from './security.js';
 
 export const DEFAULT_OLLAMA_BASE_URL = 'http://localhost:11434';
 export const DEFAULT_OLLAMA_MODEL = 'llama3.2';
@@ -81,7 +93,7 @@ interface OllamaChatResponse {
 
 function normalizeBaseUrl(baseUrl?: string): string {
   const raw = baseUrl?.trim() || DEFAULT_OLLAMA_BASE_URL;
-  return raw.replace(/\/+$/, '');
+  return validateOllamaBaseUrl(raw);
 }
 
 function stripMarkdownJsonFence(text: string): string {
@@ -97,7 +109,17 @@ function stripMarkdownJsonFence(text: string): string {
 export async function checkOllamaConnection(
   options: CheckOllamaConnectionOptions = {}
 ): Promise<OllamaConnectionResult> {
-  const baseUrl = normalizeBaseUrl(options.baseUrl);
+  let baseUrl: string;
+  try {
+    baseUrl = normalizeBaseUrl(options.baseUrl);
+  } catch (error) {
+    return {
+      ok: false,
+      models: [],
+      error: error instanceof Error ? error.message : 'Invalid Ollama base URL.',
+    };
+  }
+
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
 
   if (typeof fetchFn !== 'function') {
@@ -110,7 +132,7 @@ export async function checkOllamaConnection(
 
   let response: Response;
   try {
-    response = await fetchFn(`${baseUrl}/api/tags`, {
+    response = await fetchWithTimeout(fetchFn, `${baseUrl}/api/tags`, {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
@@ -120,13 +142,24 @@ export async function checkOllamaConnection(
       models: [],
       error:
         error instanceof Error
-          ? `Could not reach Ollama at ${baseUrl}: ${error.message}`
+          ? `Could not reach Ollama at ${baseUrl}: ${sanitizeErrorMessage(error.message)}`
           : `Could not reach Ollama at ${baseUrl}`,
     };
   }
 
+  let responseText: string;
+  try {
+    responseText = await readResponseTextWithLimit(response, MAX_RESPONSE_BYTES, 'Ollama');
+  } catch (error) {
+    return {
+      ok: false,
+      models: [],
+      error: error instanceof Error ? error.message : 'Ollama response exceeded size limit.',
+    };
+  }
+
   if (!response.ok) {
-    const body = await response.text().catch(() => '');
+    const body = sanitizeErrorBody(responseText);
     return {
       ok: false,
       models: [],
@@ -137,7 +170,7 @@ export async function checkOllamaConnection(
   }
 
   try {
-    const data = (await response.json()) as OllamaTagsResponse;
+    const data = JSON.parse(responseText) as OllamaTagsResponse;
     const models = Array.isArray(data.models)
       ? data.models
           .map((entry) => entry.name ?? entry.model ?? '')
@@ -151,7 +184,7 @@ export async function checkOllamaConnection(
       models: [],
       error:
         error instanceof Error
-          ? `Invalid JSON from Ollama /api/tags: ${error.message}`
+          ? `Invalid JSON from Ollama /api/tags: ${sanitizeErrorMessage(error.message)}`
           : 'Invalid JSON from Ollama /api/tags',
     };
   }
@@ -184,7 +217,7 @@ async function callOllamaChatAndValidate(options: {
 
   let response: Response;
   try {
-    response = await fetchFn(endpoint, {
+    response = await fetchWithTimeout(fetchFn, endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -194,17 +227,17 @@ async function callOllamaChatAndValidate(options: {
   } catch (error) {
     throw new AiProviderError(
       error instanceof Error
-        ? `Network error calling Ollama API (${baseUrl}): ${error.message}`
+        ? `Network error calling Ollama API (${baseUrl}): ${sanitizeErrorMessage(error.message)}`
         : `Network error calling Ollama API (${baseUrl})`,
       { cause: error }
     );
   }
 
-  const responseText = await response.text();
+  const responseText = await readResponseTextWithLimit(response, MAX_RESPONSE_BYTES, 'Ollama API');
   if (!response.ok) {
     throw new AiProviderError(`Ollama API returned HTTP ${response.status}`, {
       status: response.status,
-      providerBody: responseText,
+      providerBody: sanitizeErrorBody(responseText),
     });
   }
 
@@ -213,7 +246,7 @@ async function callOllamaChatAndValidate(options: {
     parsedBody = JSON.parse(responseText) as OllamaChatResponse;
   } catch (error) {
     throw new AiValidationError('Ollama API response envelope was not valid JSON.', {
-      rawOutput: responseText,
+      rawOutput: sanitizeErrorBody(responseText),
       cause: error,
     });
   }
@@ -221,7 +254,7 @@ async function callOllamaChatAndValidate(options: {
   const rawContent = parsedBody.message?.content ?? parsedBody.response;
   if (typeof rawContent !== 'string' || rawContent.trim().length === 0) {
     throw new AiValidationError('Ollama API returned an empty message payload.', {
-      rawOutput: responseText,
+      rawOutput: sanitizeErrorBody(responseText),
     });
   }
 
@@ -231,7 +264,7 @@ async function callOllamaChatAndValidate(options: {
     draftJson = JSON.parse(cleanedJson);
   } catch (error) {
     throw new AiValidationError('Ollama output was not valid JSON.', {
-      rawOutput: rawContent,
+      rawOutput: sanitizeErrorBody(rawContent),
       cause: error,
     });
   }
@@ -240,7 +273,7 @@ async function callOllamaChatAndValidate(options: {
   if (!validation.success) {
     throw new AiValidationError('Ollama output did not match StockReceiptDraftSchema.', {
       issues: validation.error.issues,
-      rawOutput: rawContent,
+      rawOutput: sanitizeErrorBody(rawContent),
     });
   }
 
@@ -254,6 +287,7 @@ export async function extractStockFromTextWithOllama(
   if (!text) {
     throw new AiValidationError('Input text for stock extraction must not be empty.');
   }
+  assertMaxLength(text, MAX_TEXT_INPUT_LENGTH, 'text');
 
   return callOllamaChatAndValidate({
     baseUrl: options.baseUrl,
@@ -273,9 +307,11 @@ export async function extractStockFromImageWithOllama(
   if (!imageBase64) {
     throw new AiValidationError('imageBase64 must not be empty.');
   }
+  assertMaxLength(imageBase64, MAX_IMAGE_BASE64_LENGTH, 'imageBase64');
 
-  const prompt = options.extraInstructions?.trim()
-    ? `Extract stock entry items from this receipt image. Extra instructions: ${options.extraInstructions.trim()}`
+  const formattedExtra = formatExtraInstructions(options.extraInstructions);
+  const prompt = formattedExtra
+    ? `Extract stock entry items from this receipt image.\n${formattedExtra}`
     : 'Extract stock entry items from this receipt image.';
 
   return callOllamaChatAndValidate({

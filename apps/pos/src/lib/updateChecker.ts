@@ -1,3 +1,5 @@
+import { validateReleasesApiUrl } from './urlValidation';
+
 export const UPDATE_OPT_IN_KEY = 'mercadin_update_check_enabled';
 export const UPDATE_CACHE_KEY = 'mercadin_update_check_cache';
 export const UPDATE_DISMISSED_KEY = 'mercadin_update_dismissed_version';
@@ -134,11 +136,17 @@ export async function checkForAppUpdate(options: {
     }
   }
 
+  const targetApiUrl = options.releasesApiUrl ?? DEFAULT_RELEASES_API_URL;
+  const validatedApiUrl = validateReleasesApiUrl(targetApiUrl);
+  if (!validatedApiUrl.ok || !validatedApiUrl.url) {
+    return { status: 'offline', currentVersion };
+  }
+
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), 3000);
 
   try {
-    const res = await fetchFn(options.releasesApiUrl ?? DEFAULT_RELEASES_API_URL, {
+    const res = await fetchFn(validatedApiUrl.url, {
       method: 'GET',
       headers: { Accept: 'application/vnd.github+json' },
       signal: controller.signal,
@@ -158,14 +166,27 @@ export async function checkForAppUpdate(options: {
     if (!version) {
       return { status: 'offline', currentVersion };
     }
+    let releaseUrl = DEFAULT_RELEASES_PAGE_URL;
+    if (typeof data.html_url === 'string' && data.html_url.trim()) {
+      try {
+        const parsedReleaseUrl = new URL(data.html_url.trim());
+        if (
+          parsedReleaseUrl.protocol === 'https:' &&
+          parsedReleaseUrl.hostname.toLowerCase() === 'github.com' &&
+          !parsedReleaseUrl.username &&
+          !parsedReleaseUrl.password
+        ) {
+          releaseUrl = parsedReleaseUrl.toString();
+        }
+      } catch {
+        // Fall back to default releases page URL
+      }
+    }
     const latest: ReleaseInfo = {
       tagName,
       version,
       name: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : tagName,
-      releaseUrl:
-        typeof data.html_url === 'string' && data.html_url.trim()
-          ? data.html_url.trim()
-          : DEFAULT_RELEASES_PAGE_URL,
+      releaseUrl,
       body: typeof data.body === 'string' ? data.body.trim().slice(0, 1200) : '',
       publishedAt: typeof data.published_at === 'string' ? data.published_at : null,
     };

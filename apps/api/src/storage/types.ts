@@ -2,6 +2,8 @@ export interface SnapshotMeta {
   id: string;
   createdAt: string;
   sizeBytes: number;
+  sha256?: string;
+  signature?: string;
 }
 
 export interface SnapshotStorage {

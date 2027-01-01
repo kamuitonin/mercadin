@@ -17,6 +17,69 @@ function decodeBase64ToUint8Array(b64: string): Uint8Array {
   return bytes;
 }
 
+function getExpectedWasmSha256(): string {
+  try {
+    return typeof __SQL_WASM_SHA256__ === 'string'
+      ? __SQL_WASM_SHA256__.trim().toLowerCase()
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await crypto.subtle.digest('SHA-256', copy.buffer);
+  const out = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < out.length; i += 1) {
+    hex += out[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+async function verifyWasmIntegrity(bytes: Uint8Array, source: string): Promise<Uint8Array> {
+  const expected = getExpectedWasmSha256();
+  if (!expected) {
+    return bytes;
+  }
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error(`Cannot verify SQL.js WASM integrity (${source}): Web Crypto unavailable.`);
+  }
+  const actual = await computeSha256Hex(bytes);
+  if (actual !== expected) {
+    throw new Error(`SQL.js WASM integrity verification failed for ${source}.`);
+  }
+  return bytes;
+}
+
+async function loadVerifiedWasmBinary(): Promise<Uint8Array | null> {
+  const expected = getExpectedWasmSha256();
+  const embeddedWasm =
+    typeof window !== 'undefined' ? window.__MERCADIN_SQL_WASM_BASE64__ : undefined;
+
+  if (embeddedWasm) {
+    if (!expected) {
+      throw new Error(
+        'Refusing to load embedded SQL.js WASM binary without build-time SHA-256 integrity hash.',
+      );
+    }
+    return verifyWasmIntegrity(decodeBase64ToUint8Array(embeddedWasm), 'embedded');
+  }
+
+  if (!expected) {
+    return null;
+  }
+
+  const res = await fetch('/sql-wasm.wasm');
+  if (!res.ok) {
+    throw new Error(`Failed to fetch SQL.js WASM binary (HTTP ${res.status}).`);
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return verifyWasmIntegrity(bytes, '/sql-wasm.wasm');
+}
+
 export type AppProfile = 'production' | 'simulation';
 
 export type AppContext = {
@@ -143,13 +206,12 @@ let initPromise: Promise<AppContext> | null = null;
 
 async function bootContext(profile: AppProfile): Promise<AppContext> {
   const dbName = getDbNameForProfile(profile);
-  const embeddedWasm =
-    typeof window !== 'undefined' ? window.__MERCADIN_SQL_WASM_BASE64__ : undefined;
+  const verifiedWasm = await loadVerifiedWasmBinary();
   const db = new SqlJsAdapter(
-    embeddedWasm
+    verifiedWasm
       ? {
           dbName,
-          wasmBinary: decodeBase64ToUint8Array(embeddedWasm),
+          wasmBinary: verifiedWasm,
         }
       : {
           dbName,

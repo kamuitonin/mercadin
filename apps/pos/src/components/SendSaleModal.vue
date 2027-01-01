@@ -73,6 +73,10 @@ const summaryText = ref(buildInitialSummary());
 const copied = ref(false);
 const sendingWebhook = ref(false);
 const webhookStatus = ref<{ tone: 'success' | 'error'; message: string } | null>(null);
+const WEBHOOK_COOLDOWN_MS = 5_000;
+const WEBHOOK_WINDOW_MS = 60_000;
+const WEBHOOK_MAX_PER_WINDOW = 5;
+const webhookSendTimestamps: number[] = [];
 
 const hasWebhook = computed(() => Boolean(settings.value.dispatchConfig?.webhookUrl?.trim()));
 const nativeShareAvailable = canNativeShare();
@@ -168,16 +172,37 @@ const handleNativeShare = async () => {
 
 const handleWebhookSend = async () => {
   if (!hasWebhook.value) return;
+  const now = Date.now();
+  while (webhookSendTimestamps.length > 0 && now - webhookSendTimestamps[0] > WEBHOOK_WINDOW_MS) {
+    webhookSendTimestamps.shift();
+  }
+  const lastSend = webhookSendTimestamps[webhookSendTimestamps.length - 1] ?? 0;
+  if (
+    now - lastSend < WEBHOOK_COOLDOWN_MS ||
+    webhookSendTimestamps.length >= WEBHOOK_MAX_PER_WINDOW
+  ) {
+    const message =
+      language.value === 'en'
+        ? 'Please wait a few seconds before sending another webhook.'
+        : 'Aguarde alguns segundos antes de enviar outro webhook.';
+    webhookStatus.value = { tone: 'error', message };
+    props.onNotify(message, 'warning');
+    return;
+  }
+  webhookSendTimestamps.push(now);
+
   sendingWebhook.value = true;
   webhookStatus.value = null;
+  const snapshotConfig = {
+    webhookUrl: settings.value.dispatchConfig.webhookUrl,
+    webhookAuthHeader: settings.value.dispatchConfig.webhookAuthHeader,
+    defaultEmail: settings.value.dispatchConfig.defaultEmail,
+    defaultPhone: settings.value.dispatchConfig.defaultPhone,
+    autoSendOnValidate: settings.value.dispatchConfig.autoSendOnValidate,
+  };
   const result = await sendViaWebhook({
-    config: {
-      webhookUrl: settings.value.dispatchConfig.webhookUrl,
-      webhookAuthHeader: settings.value.dispatchConfig.webhookAuthHeader,
-      defaultEmail: settings.value.dispatchConfig.defaultEmail,
-      defaultPhone: settings.value.dispatchConfig.defaultPhone,
-      autoSendOnValidate: settings.value.dispatchConfig.autoSendOnValidate,
-    },
+    config: snapshotConfig,
+    getCurrentConfig: () => settings.value.dispatchConfig,
     channel: 'webhook',
     recipient: recipientEmail.value.trim() || recipientPhone.value.trim() || null,
     subject: emailSubject.value,

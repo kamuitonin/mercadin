@@ -88,7 +88,7 @@ describe('migrations (BetterSqlite3Adapter & SqlJsAdapter)', () => {
         const coreMigrations = await db.query<{ version: number }>('SELECT version FROM schema_migrations');
         const authMigrations = await db.query<{ version: number }>('SELECT version FROM auth_schema_migrations');
         expect(coreMigrations.length).toBeGreaterThanOrEqual(1);
-        expect(authMigrations).toHaveLength(1);
+        expect(authMigrations).toHaveLength(2);
 
         const auth = createAuthService(db);
         const { owner } = await auth.enableAuth({
@@ -600,5 +600,371 @@ describe('createGuardedMercadinService', () => {
 
   it('reports biometry unavailable cleanly in Node runtime', async () => {
     expect(await isBiometryAvailable()).toBe(false);
+  });
+});
+
+describe('security hardening', () => {
+  let db: DbAdapter;
+  let auth: AuthService;
+
+  beforeEach(async () => {
+    db = new BetterSqlite3Adapter(':memory:');
+    await runMigrations(db);
+    await runAuthMigrations(db);
+    auth = createAuthService(db);
+  });
+
+  afterEach(async () => {
+    await db.close();
+  });
+
+  it('uses 600k PBKDF2 iterations for new hashes, verifies legacy 100k hashes, and rehashes on login', async () => {
+    const fresh = await hashSecret('strong-pass');
+    expect(fresh.hash).toMatch(/^pbkdf2\$600000\$[0-9a-f]{64}$/);
+    expect(await verifySecret('strong-pass', fresh.hash, fresh.salt)).toBe(true);
+    expect(await verifySecret('wrong-pass', fresh.hash, fresh.salt)).toBe(false);
+    expect(await verifySecret('strong-pass', 'pbkdf2$999999999$abcd', fresh.salt)).toBe(false);
+
+    // Create owner, then downgrade stored hash to legacy raw hex (100k iterations)
+    const { owner } = await auth.enableAuth({
+      username: 'legacy',
+      displayName: 'Legacy Owner',
+      password: 'legacyPassword',
+    });
+    const encoder = new TextEncoder();
+    const saltBytes = new Uint8Array(16).fill(7);
+    const key = await globalThis.crypto.subtle.importKey(
+      'raw',
+      encoder.encode('legacyPassword'),
+      'PBKDF2',
+      false,
+      ['deriveBits'],
+    );
+    const bits = await globalThis.crypto.subtle.deriveBits(
+      { name: 'PBKDF2', hash: 'SHA-256', salt: saltBytes, iterations: 100_000 },
+      key,
+      256,
+    );
+    const legacyHash = Array.from(new Uint8Array(bits))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const legacySalt = Array.from(saltBytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    await db.execute('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?', [
+      legacyHash,
+      legacySalt,
+      owner.id,
+    ]);
+
+    expect(await verifySecret('legacyPassword', legacyHash, legacySalt)).toBe(true);
+    await auth.loginWithPassword('legacy', 'legacyPassword');
+    const row = await db.queryOne<{ password_hash: string }>(
+      'SELECT password_hash FROM users WHERE id = ?',
+      [owner.id],
+    );
+    expect(row?.password_hash).toMatch(/^pbkdf2\$600000\$/);
+  });
+
+  it('rate limits login, supervisor override, enableAuth, disableAuth, and recoverOwnerPassword', async () => {
+    const { owner, recoveryCode } = await auth.enableAuth({
+      username: 'owner',
+      displayName: 'Owner',
+      password: 'ownerPassword',
+      pin: '1357',
+    });
+
+    // loginWithPassword locks out after 5 failures
+    for (let i = 0; i < 4; i++) {
+      await expect(auth.loginWithPassword('owner', 'wrong')).rejects.toThrow(/Invalid username or password/);
+    }
+    await expect(auth.loginWithPassword('owner', 'wrong')).rejects.toThrow(/Too many failed attempts/);
+    await expect(auth.loginWithPassword('owner', 'ownerPassword')).rejects.toThrow(/Too many failed attempts/);
+
+    // loginWithPin locks out after 5 failures
+    for (let i = 0; i < 4; i++) {
+      await expect(auth.loginWithPin(owner.id, '0000')).rejects.toThrow(/Invalid PIN/);
+    }
+    await expect(auth.loginWithPin(owner.id, '0000')).rejects.toThrow(/Too many failed attempts/);
+    await expect(auth.loginWithPin(owner.id, '1357')).rejects.toThrow(/Too many failed attempts/);
+
+    // verifySupervisorOverride locks out after 5 failures
+    for (let i = 0; i < 4; i++) {
+      await expect(
+        auth.verifySupervisorOverride({
+          userId: owner.id,
+          pin: '9999',
+          requiredPermission: 'pos.void_sale',
+        }),
+      ).rejects.toThrow(/Invalid supervisor credentials/);
+    }
+    await expect(
+      auth.verifySupervisorOverride({
+        userId: owner.id,
+        pin: '9999',
+        requiredPermission: 'pos.void_sale',
+      }),
+    ).rejects.toThrow(/Too many failed attempts/);
+    await expect(
+      auth.verifySupervisorOverride({
+        userId: owner.id,
+        pin: '1357',
+        requiredPermission: 'pos.void_sale',
+      }),
+    ).rejects.toThrow(/Too many failed attempts/);
+
+    // disableAuth locks out after 5 failures
+    for (let i = 0; i < 4; i++) {
+      await expect(auth.disableAuth(owner, 'wrong')).rejects.toThrow(/Invalid password/);
+    }
+    await expect(auth.disableAuth(owner, 'wrong')).rejects.toThrow(/Too many failed attempts/);
+    await expect(auth.disableAuth(owner, 'ownerPassword')).rejects.toThrow(/Too many failed attempts/);
+
+    // recoverOwnerPassword locks out after 5 failures (without destroying recovery code)
+    for (let i = 0; i < 4; i++) {
+      await expect(
+        auth.recoverOwnerPassword('owner', 'AAAA-BBBB-CCCC-DDDD', 'newPassword123'),
+      ).rejects.toThrow(/Invalid owner username or recovery code/);
+    }
+    await expect(
+      auth.recoverOwnerPassword('owner', 'AAAA-BBBB-CCCC-DDDD', 'newPassword123'),
+    ).rejects.toThrow(/Too many failed attempts/);
+    await expect(
+      auth.recoverOwnerPassword('owner', recoveryCode, 'newPassword123'),
+    ).rejects.toThrow(/Too many failed attempts/);
+
+    // enableAuth re-enable path locks out after 5 failures
+    await db.execute('DELETE FROM auth_rate_limits WHERE scope = ?', ['disable_auth']);
+    await auth.disableAuth(owner, 'ownerPassword');
+    for (let i = 0; i < 4; i++) {
+      await expect(
+        auth.enableAuth({ username: 'owner', displayName: 'Owner', password: 'wrong' }),
+      ).rejects.toThrow(/Invalid owner credentials/);
+    }
+    await expect(
+      auth.enableAuth({ username: 'owner', displayName: 'Owner', password: 'wrong' }),
+    ).rejects.toThrow(/Too many failed attempts/);
+    await expect(
+      auth.enableAuth({ username: 'owner', displayName: 'Owner', password: 'ownerPassword' }),
+    ).rejects.toThrow(/Too many failed attempts/);
+  });
+
+  it('invalidates prior sessionVersion after recoverOwnerPassword, role change, or deactivation', async () => {
+    const core = createMercadinService(db);
+    let currentActor: AuthActor | null = null;
+    const guarded = createGuardedMercadinService(core, auth, () => currentActor);
+
+    const { owner, recoveryCode } = await auth.enableAuth({
+      username: 'owner',
+      displayName: 'Owner',
+      password: 'ownerPassword',
+    });
+    expect(owner.sessionVersion).toBe(1);
+    const staleOwner: AuthActor = { ...toActor(owner), sessionVersion: owner.sessionVersion };
+    currentActor = staleOwner;
+
+    // Works before recovery
+    const prod = await guarded.createProduct({ name: 'Pão', priceCents: 100, costCents: 40, unit: 'un' });
+    expect(prod.id).toBeTruthy();
+
+    // Recover owner password bumps sessionVersion
+    const recovered = await auth.recoverOwnerPassword('owner', recoveryCode, 'newOwnerPass123');
+    expect(recovered.owner.sessionVersion).toBeGreaterThan(1);
+
+    // Old sessionVersion is rejected by guarded service and AuthService
+    await expect(
+      guarded.createProduct({ name: 'Blocked', priceCents: 100, unit: 'un' }),
+    ).rejects.toBeInstanceOf(PermissionDeniedError);
+    await expect(
+      auth.updateAuthSettings(staleOwner, { autoLockMinutes: 5 }),
+    ).rejects.toBeInstanceOf(PermissionDeniedError);
+
+    // Fresh sessionVersion works
+    currentActor = { ...toActor(recovered.owner), sessionVersion: recovered.owner.sessionVersion };
+    expect((await guarded.listProducts()).length).toBe(1);
+  });
+
+  it('enforces biometric allowedOperations, optional step-up verification, and does not update lastUsedAt on denied override', async () => {
+    const { owner } = await auth.enableAuth({
+      username: 'owner',
+      displayName: 'Owner',
+      password: 'ownerPassword',
+      pin: '2222',
+    });
+    const staff = await auth.createUser(owner, {
+      username: 'staff1',
+      displayName: 'Staff One',
+      role: 'staff',
+      password: 'staffPassword',
+      pin: '3333',
+    });
+
+    // Wrong step-up password is rejected
+    await expect(
+      auth.registerBiometric(owner, owner.id, 'cred-stepup-bad', 'Bad', {
+        stepUp: { password: 'wrong' },
+      }),
+    ).rejects.toThrow(/Step-up verification failed/);
+
+    // Login-only credential succeeds for login, fails for supervisor override
+    const loginOnly = await auth.registerBiometric(owner, owner.id, 'cred-login-only', 'Phone', {
+      allowedOperations: ['login'],
+      stepUp: { password: 'ownerPassword' },
+    });
+    expect(loginOnly.allowedOperations).toEqual(['login']);
+    expect((await auth.loginWithBiometric('cred-login-only')).id).toBe(owner.id);
+    await expect(
+      auth.verifySupervisorOverride({
+        credentialId: 'cred-login-only',
+        requiredPermission: 'pos.void_sale',
+      }),
+    ).rejects.toBeInstanceOf(PermissionDeniedError);
+
+    // Denied supervisor override must NOT update lastUsedAt
+    const staffBio = await auth.registerBiometric(owner, staff.id, 'cred-staff', 'Staff Bio');
+    await expect(
+      auth.verifySupervisorOverride({
+        credentialId: 'cred-staff',
+        requiredPermission: 'pos.void_sale',
+      }),
+    ).rejects.toBeInstanceOf(PermissionDeniedError);
+    const staffBiosAfter = await auth.listBiometrics(staff.id, owner);
+    expect(staffBiosAfter.find((b) => b.id === staffBio.id)?.lastUsedAt).toBeNull();
+  });
+
+  it('enforces read permissions, cost redaction, and authenticated actor in voidSaleWithOverride', async () => {
+    const core = createMercadinService(db);
+    let currentActor: AuthActor | null = null;
+    const guarded = createGuardedMercadinService(core, auth, () => currentActor);
+
+    const { owner } = await auth.enableAuth({
+      username: 'owner',
+      displayName: 'Owner',
+      password: 'ownerPassword',
+      pin: '1234',
+    });
+    const staff = await auth.createUser(owner, {
+      username: 'caixa',
+      displayName: 'Caixa',
+      role: 'staff',
+      password: 'staffPassword',
+    });
+    const restricted = await auth.createUser(owner, {
+      username: 'min',
+      displayName: 'Minimal',
+      role: 'staff',
+      password: 'minPassword',
+    });
+
+    currentActor = owner;
+    const product = await guarded.createProduct({
+      name: 'Café',
+      priceCents: 1500,
+      costCents: 700,
+      stockMilli: 10000,
+      unit: 'un',
+    });
+    await guarded.recordStockEntry({
+      productId: product.id,
+      qtyMilli: 5000,
+      unitCostCents: 680,
+    });
+    const session = await guarded.openCashSession({ openingFloatCents: 5000 });
+    const { sale } = await guarded.createSale({
+      cashSessionId: session.id,
+      items: [{ productId: product.id, qtyMilli: 1000 }],
+      payments: [{ method: 'cash', amountCents: 1500, receivedCents: 1500 }],
+    });
+
+    // Unauthenticated reads are denied
+    currentActor = null;
+    await expect(guarded.listProducts()).rejects.toBeInstanceOf(PermissionDeniedError);
+    await expect(guarded.listStockLedger()).rejects.toBeInstanceOf(PermissionDeniedError);
+    await expect(guarded.listCashSessions()).rejects.toBeInstanceOf(PermissionDeniedError);
+    await expect(guarded.getOpenCashSession()).rejects.toBeInstanceOf(PermissionDeniedError);
+    await expect(guarded.listSales()).rejects.toBeInstanceOf(PermissionDeniedError);
+    await expect(guarded.listSavedPurchases()).rejects.toBeInstanceOf(PermissionDeniedError);
+    await expect(guarded.getDailySummary()).rejects.toBeInstanceOf(PermissionDeniedError);
+    await expect(guarded.listCustomers()).rejects.toBeInstanceOf(PermissionDeniedError);
+    await expect(guarded.listLoyaltyLedger()).rejects.toBeInstanceOf(PermissionDeniedError);
+
+    // Unauthenticated voidSaleWithOverride is rejected
+    await expect(
+      guarded.voidSaleWithOverride(sale.id, 'no actor', owner),
+    ).rejects.toBeInstanceOf(PermissionDeniedError);
+
+    // getStoreSettings remains readable before login (for login screen branding/i18n)
+    expect((await guarded.getStoreSettings()).storeName).toBeTruthy();
+
+    // Staff cannot see product costs or stock unit costs, and cannot read daily summary
+    currentActor = staff;
+    const staffProducts = await guarded.listProducts();
+    expect(staffProducts[0].costCents).toBe(0);
+    const staffLedger = await guarded.listStockLedger();
+    expect(staffLedger[0].unitCostCents).toBe(0);
+    await expect(guarded.getDailySummary()).rejects.toBeInstanceOf(PermissionDeniedError);
+
+    // Owner sees full weighted-average cost (10*700 + 5*680)/15 = 693 and summary
+    currentActor = owner;
+    expect((await guarded.listProducts())[0].costCents).toBe(693);
+    const ownerLedger = await guarded.listStockLedger();
+    expect(ownerLedger.find((e) => e.type === 'entrada_compra')?.unitCostCents).toBe(680);
+    expect((await guarded.getDailySummary()).estimatedProfitCents).toBeGreaterThan(0);
+
+    // Revoking all staff permissions blocks reads immediately
+    await auth.updateRolePermissions(owner, 'staff', []);
+    currentActor = restricted;
+    await expect(guarded.listProducts()).rejects.toBeInstanceOf(PermissionDeniedError);
+    await expect(guarded.listCustomers()).rejects.toBeInstanceOf(PermissionDeniedError);
+    await expect(guarded.listSales()).rejects.toBeInstanceOf(PermissionDeniedError);
+    await expect(guarded.listCashSessions()).rejects.toBeInstanceOf(PermissionDeniedError);
+  });
+
+  it('validates recordAuditLog input, blocks actor spoofing when actor is supplied, enforces optional RBAC, and caps CSV export', async () => {
+    const { owner } = await auth.enableAuth({
+      username: 'owner',
+      displayName: 'Owner',
+      password: 'ownerPassword',
+    });
+    const staff = await auth.createUser(owner, {
+      username: 'staff1',
+      displayName: 'Staff One',
+      role: 'staff',
+      password: 'staffPassword',
+    });
+
+    // Invalid action / oversized metadata rejected
+    await expect(auth.recordAuditLog({ action: 'INVALID ACTION!' })).rejects.toThrow();
+    await expect(
+      auth.recordAuditLog({ action: 'sale.created', metadata: 'x'.repeat(20_000) }),
+    ).rejects.toThrow();
+
+    // Spoofing actor fields rejected when actor is supplied
+    await expect(
+      auth.recordAuditLog(
+        { action: 'sale.created', actorUserId: owner.id, actorRole: 'owner' },
+        staff,
+      ),
+    ).rejects.toBeInstanceOf(PermissionDeniedError);
+
+    // Optional actor RBAC checks
+    await expect(auth.listAuditLogs({}, staff)).rejects.toBeInstanceOf(PermissionDeniedError);
+    await expect(auth.exportAuditLogsCsv({}, staff)).rejects.toBeInstanceOf(PermissionDeniedError);
+    await expect(auth.listUsers({ includeInactive: true }, staff)).rejects.toBeInstanceOf(
+      PermissionDeniedError,
+    );
+    await expect(auth.listBiometrics(owner.id, staff)).rejects.toBeInstanceOf(PermissionDeniedError);
+
+    // Owner succeeds
+    expect((await auth.listAuditLogs({}, owner)).total).toBeGreaterThanOrEqual(2);
+    expect(await auth.exportAuditLogsCsv({}, owner)).toContain('id,created_at,action');
+    expect((await auth.listUsers({ includeInactive: true }, owner)).length).toBe(2);
+    expect(await auth.listBiometrics(staff.id, owner)).toEqual([]);
+
+    // Export cap clamps oversized limit
+    await auth.recordAuditLog({ action: 'sale.created', entityId: 's-1' });
+    const csvLimited = await auth.exportAuditLogsCsv({ limit: 1 }, owner);
+    const dataRows = csvLimited.replace(/^\uFEFF/, '').trim().split('\r\n');
+    expect(dataRows).toHaveLength(2); // header + 1 row
   });
 });

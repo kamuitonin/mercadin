@@ -83,6 +83,21 @@ watch(defaultCountryCode, (code) => {
 let lookupSeq = 0;
 let lastAutoSearched = '';
 let autoSearchTimer: number | null = null;
+const LOOKUP_WINDOW_MS = 60_000;
+const LOOKUP_MAX_PER_WINDOW = 10;
+const lookupTimestamps: number[] = [];
+
+function allowLookupAttempt(): boolean {
+  const now = Date.now();
+  while (lookupTimestamps.length > 0 && now - lookupTimestamps[0] > LOOKUP_WINDOW_MS) {
+    lookupTimestamps.shift();
+  }
+  if (lookupTimestamps.length >= LOOKUP_MAX_PER_WINDOW) {
+    return false;
+  }
+  lookupTimestamps.push(now);
+  return true;
+}
 
 onBeforeUnmount(() => {
   if (autoSearchTimer !== null) {
@@ -117,6 +132,15 @@ async function runLookup(countryCode: string, rawLocalPhone: string, isManual: b
       lookupError.value = t('loyalty.checkout.errorPhoneShort');
       lookupNotFound.value = false;
     }
+    return;
+  }
+
+  if (!allowLookupAttempt()) {
+    lookupError.value =
+      language.value === 'en'
+        ? 'Too many lookups. Wait a moment before searching again.'
+        : 'Muitas consultas seguidas. Aguarde um instante antes de buscar novamente.';
+    lookupNotFound.value = false;
     return;
   }
 

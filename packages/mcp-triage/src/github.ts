@@ -1,12 +1,15 @@
 import type { GitHubIssueSummary } from './triage.js';
 
 export const DEFAULT_GITHUB_REPO = 'kamuitonin/mercadin';
+export const DEFAULT_GITHUB_TIMEOUT_MS = 15_000;
 const GITHUB_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const MAX_LABEL_LENGTH = 200;
 
 export interface GitHubClientOptions {
   repo?: string;
   token?: string | null;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }
 
 interface RawGitHubIssue {
@@ -57,11 +60,36 @@ function toSummary(raw: RawGitHubIssue): GitHubIssueSummary {
   };
 }
 
+async function fetchWithTimeout(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const effectiveTimeout =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : DEFAULT_GITHUB_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+  try {
+    return await fetchFn(url, {
+      ...init,
+      signal: init.signal ?? controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function listIssuesByLabel(
   options: GitHubClientOptions & { label?: string; state?: 'open' | 'closed' | 'all' } = {},
 ): Promise<GitHubIssueSummary[]> {
   const repo = normalizeRepo(options.repo);
   const label = (options.label ?? 'triage:pending').trim();
+  if (label.length > MAX_LABEL_LENGTH) {
+    throw new Error(`label exceeds maximum allowed length of ${MAX_LABEL_LENGTH} characters.`);
+  }
   const state = options.state ?? 'open';
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
 
@@ -72,10 +100,15 @@ export async function listIssuesByLabel(
   }
   url.searchParams.set('per_page', '30');
 
-  const res = await fetchFn(url.toString(), {
-    method: 'GET',
-    headers: buildHeaders(options.token),
-  });
+  const res = await fetchWithTimeout(
+    fetchFn,
+    url.toString(),
+    {
+      method: 'GET',
+      headers: buildHeaders(options.token),
+    },
+    options.timeoutMs ?? DEFAULT_GITHUB_TIMEOUT_MS,
+  );
 
   if (!res.ok) {
     throw new Error(`GitHub API returned HTTP ${res.status} while listing issues.`);
@@ -95,10 +128,15 @@ export async function getIssue(
   const repo = normalizeRepo(options.repo);
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
 
-  const res = await fetchFn(`https://api.github.com/repos/${repo}/issues/${issueNumber}`, {
-    method: 'GET',
-    headers: buildHeaders(options.token),
-  });
+  const res = await fetchWithTimeout(
+    fetchFn,
+    `https://api.github.com/repos/${repo}/issues/${issueNumber}`,
+    {
+      method: 'GET',
+      headers: buildHeaders(options.token),
+    },
+    options.timeoutMs ?? DEFAULT_GITHUB_TIMEOUT_MS,
+  );
 
   if (!res.ok) {
     throw new Error(`GitHub API returned HTTP ${res.status} for issue #${issueNumber}.`);

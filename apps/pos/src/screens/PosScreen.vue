@@ -607,6 +607,7 @@ const handleValidateSale = async (sale: SaleWithDetails) => {
 
     const res = await sendViaWebhook({
       config: dispatchConfig,
+      getCurrentConfig: () => settings.value.dispatchConfig,
       channel: 'webhook',
       recipient,
       subject: `${settings.value.storeName} — #${validatedSale.id.slice(0, 8).toUpperCase()}`,

@@ -13,6 +13,9 @@ Servidor MCP *read-only* (stdio JSON-RPC 2.0, zero dependências de runtime) par
 
 - `GITHUB_REPO` — padrão: `kamuitonin/mercadin`
 - `GITHUB_TOKEN` — opcional (necessário apenas para repositórios privados ou maior rate limit; escopo mínimo *read-only*).
+- `MCP_TRIAGE_AUTH_TOKEN` — opcional; quando definido, exige `params._meta.authToken` (ou `params.authToken`) correspondente em toda requisição JSON-RPC (exceto `ping`).
+
+> **Nota de segurança (stdio):** quando `MCP_TRIAGE_AUTH_TOKEN` não estiver definido, o transporte `stdio` destina-se apenas a execução em ambiente local confiável de usuário único (processo filho gerenciado pelo host MCP). Mensagens acima de 1 MiB são rejeitadas automaticamente.
 
 ## Configuração no Antigravity
 

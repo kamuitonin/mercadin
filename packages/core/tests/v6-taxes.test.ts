@@ -31,8 +31,9 @@ describe('Migration 6 — Product & Sale Taxes', () => {
       const rows = await webDb.query<{ version: number; name: string }>(
         'SELECT version, name FROM schema_migrations ORDER BY version ASC',
       );
-      expect(rows.map((r) => r.version)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(rows.map((r) => r.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
       expect(rows[5].name).toBe('product_and_sale_taxes');
+      expect(rows[6].name).toBe('cash_session_drawer_methods_snapshot');
     } finally {
       await webDb.close();
     }
@@ -195,15 +196,6 @@ describe('Migration 6 — Product & Sale Taxes', () => {
   });
 
   it('zeroes tax on loyalty reward items while taxing paid items', async () => {
-    await service.updateStoreSettings({
-      loyaltyConfig: {
-        enabled: true,
-        spendThresholdCents: 1000,
-        expirationDays: null,
-        defaultPhoneCountryCode: '1',
-        rewardProducts: [],
-      },
-    });
     const coffee = await service.createProduct({
       name: 'Coffee',
       priceCents: 500,
@@ -212,6 +204,15 @@ describe('Migration 6 — Product & Sale Taxes', () => {
       unit: 'un',
       isTaxable: true,
       taxRateBps: 1000,
+    });
+    await service.updateStoreSettings({
+      loyaltyConfig: {
+        enabled: true,
+        spendThresholdCents: 1000,
+        expirationDays: null,
+        defaultPhoneCountryCode: '1',
+        rewardProducts: [{ productId: coffee.id, qtyMilli: 1000 }],
+      },
     });
     const customer = await service.createCustomer({ phone: '4165550101', name: 'Sam' });
     await service.adjustCustomerLoyalty({

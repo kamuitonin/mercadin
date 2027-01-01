@@ -5,6 +5,7 @@ import {
   type DispatchConfig,
   type LoyaltyConfig,
 } from '@mercadin/core';
+import { buildSafeWebhookHeaders, validateExternalHttpUrl } from './urlValidation';
 
 const WEBHOOK_TIMEOUT_MS = 15_000;
 
@@ -49,6 +50,8 @@ export interface SendLoyaltyWebhookEventDetail {
 
 export interface SendLoyaltyWebhookParams {
   dispatchConfig: DispatchConfig;
+  /** Optional live config reader to abort if webhook settings changed or were revoked before send. */
+  getCurrentConfig?: () => DispatchConfig | null | undefined;
   customer: Customer;
   loyaltyConfig: LoyaltyConfig;
   storeName: string;
@@ -227,56 +230,53 @@ export function buildLoyaltySmsUrl(params: BuildLoyaltyWhatsAppUrlParams): strin
 }
 
 function validateWebhookUrl(rawUrl: string | null | undefined): string | null {
-  const trimmed = rawUrl?.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return null;
-    }
-    return parsed.toString();
-  } catch {
-    return null;
-  }
-}
-
-function buildWebhookHeaders(authHeader: string | null | undefined): Record<string, string> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  const trimmed = authHeader?.trim();
-  if (!trimmed) return headers;
-
-  const colonIndex = trimmed.indexOf(':');
-  if (colonIndex > 0) {
-    const headerName = trimmed.slice(0, colonIndex).trim();
-    const headerValue = trimmed.slice(colonIndex + 1).trim();
-    if (headerName.length > 0 && headerValue.length > 0) {
-      headers[headerName] = headerValue;
-      return headers;
-    }
-  }
-
-  headers.Authorization = trimmed;
-  return headers;
+  const res = validateExternalHttpUrl(rawUrl, { allowLocalhost: false });
+  return res.ok ? (res.url ?? null) : null;
 }
 
 export async function sendLoyaltyWebhook(
   params: SendLoyaltyWebhookParams,
 ): Promise<SendLoyaltyWebhookResult> {
-  if (!params.customer.whatsappOptIn || !params.dispatchConfig.webhookUrl?.trim()) {
+  const effectiveConfig = params.getCurrentConfig
+    ? params.getCurrentConfig()
+    : params.dispatchConfig;
+  if (!effectiveConfig) {
     return { ok: false, skipped: true };
   }
-
-  const url = validateWebhookUrl(params.dispatchConfig.webhookUrl);
-  if (!url) {
+  if (
+    params.getCurrentConfig &&
+    ((effectiveConfig.webhookUrl?.trim() ?? null) !==
+      (params.dispatchConfig.webhookUrl?.trim() ?? null) ||
+      (effectiveConfig.webhookAuthHeader?.trim() ?? null) !==
+        (params.dispatchConfig.webhookAuthHeader?.trim() ?? null))
+  ) {
     return {
       ok: false,
-      error: 'Webhook URL must start with http:// or https://',
+      error: 'Webhook configuration changed before dispatch.',
     };
   }
 
-  const headers = buildWebhookHeaders(params.dispatchConfig.webhookAuthHeader);
+  if (!params.customer.whatsappOptIn || !effectiveConfig.webhookUrl?.trim()) {
+    return { ok: false, skipped: true };
+  }
+
+  const url = validateWebhookUrl(effectiveConfig.webhookUrl);
+  if (!url) {
+    return {
+      ok: false,
+      error: 'Webhook URL is invalid or points to a blocked internal/private address.',
+    };
+  }
+
+  const { headers, error: headerError } = buildSafeWebhookHeaders(
+    effectiveConfig.webhookAuthHeader,
+  );
+  if (headerError) {
+    return {
+      ok: false,
+      error: headerError,
+    };
+  }
   const countryCode = inferCountryCode(
     params.currencyCode,
     params.loyaltyConfig.defaultPhoneCountryCode,

@@ -53,11 +53,12 @@ describe('@mercadin/core SKU & bulkImportProducts', () => {
       const migrations = await legacyDb.query<{ version: number; name: string }>(
         'SELECT version, name FROM schema_migrations ORDER BY version ASC',
       );
-      expect(migrations.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(migrations.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
       expect(migrations[2].name).toBe('add_product_sku');
       expect(migrations[3].name).toBe('saved_purchases_sale_review_dispatch');
       expect(migrations[4].name).toBe('loyalty_customers_and_rewards');
       expect(migrations[5].name).toBe('product_and_sale_taxes');
+      expect(migrations[6].name).toBe('cash_session_drawer_methods_snapshot');
 
       const indexes = await legacyDb.query<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_products_sku'",

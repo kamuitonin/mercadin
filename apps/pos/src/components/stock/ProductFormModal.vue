@@ -110,12 +110,23 @@ const previewFinalCents = computed(() => {
   return priceCents + calculateLineTaxCents(priceCents, true, taxBps);
 });
 
+const MAX_PRODUCT_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+
 const handleImageUpload = async (e: Event) => {
   const input = e.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
+  if (file.size > MAX_PRODUCT_IMAGE_BYTES) {
+    emit('notify', 'Imagem muito grande (máximo 10 MB).', 'error');
+    input.value = '';
+    return;
+  }
   try {
-    const compact = await resizeImageFileToDataUrl(file, { maxDimension: 256, quality: 0.78 });
+    const compact = await resizeImageFileToDataUrl(file, {
+      maxDimension: 256,
+      quality: 0.78,
+      maxBytes: MAX_PRODUCT_IMAGE_BYTES,
+    });
     pImageUrl.value = compact;
   } catch (err) {
     emit('notify', err instanceof Error ? err.message : 'Error', 'error');
