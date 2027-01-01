@@ -14,13 +14,17 @@ import type { ApiConfig } from './config.js';
 import type { Logger } from './logger.js';
 import {
   applySecurityHeaders,
+  createGateSessionCookieValue,
   DailyQuota,
   getClientIp,
   handleCors,
   HttpError,
   RateLimiter,
+  readFormBody,
   readJsonBody,
   verifyBearerToken,
+  verifyGateSessionCookie,
+  verifySecretString,
 } from './security.js';
 import type { SnapshotStorage } from './storage/index.js';
 
@@ -142,6 +146,111 @@ function resolveStaticFile(staticRoot: string, pathname: string): string | null 
   return resolved;
 }
 
+const GATE_SESSION_TTL_SECONDS = 12 * 60 * 60;
+
+function renderGateLoginHtml(hasError: boolean): string {
+  const errorBlock = hasError
+    ? '<p class="error" role="alert">Senha incorreta. Tente novamente.</p>'
+    : '';
+  return `<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mercadin — Acesso Restrito</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: #F6F5F1;
+      color: #161614;
+      font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .card {
+      width: 100%;
+      max-width: 380px;
+      background: #FFFFFF;
+      border: 1px solid #E5E3DC;
+      border-radius: 12px;
+      padding: 28px 24px;
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .subtitle {
+      margin: 0 0 20px;
+      font-size: 14px;
+      color: #5C5B55;
+      line-height: 1.4;
+    }
+    label {
+      display: block;
+      font-size: 13px;
+      font-weight: 500;
+      margin-bottom: 6px;
+    }
+    input[type="password"] {
+      width: 100%;
+      height: 44px;
+      padding: 0 12px;
+      border: 1px solid #D4D1C7;
+      border-radius: 8px;
+      background: #FBFBF9;
+      color: #161614;
+      font-size: 15px;
+      margin-bottom: 14px;
+    }
+    input[type="password"]:focus {
+      outline: 2px solid #161614;
+      outline-offset: 1px;
+    }
+    button {
+      width: 100%;
+      height: 44px;
+      border: 0;
+      border-radius: 8px;
+      background: #161614;
+      color: #F6F5F1;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { opacity: 0.92; }
+    .error {
+      margin: 0 0 14px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: #FEF2F2;
+      border: 1px solid #FECACA;
+      color: #991B1B;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Mercadin</h1>
+    <p class="subtitle">Ambiente protegido. Digite a senha da loja para continuar.</p>
+    ${errorBlock}
+    <form method="POST" action="/auth/login">
+      <label for="password">Senha de acesso</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required autofocus />
+      <button type="submit">Entrar</button>
+    </form>
+  </main>
+</body>
+</html>`;
+}
+
 export interface ApiServerOptions {
   config: ApiConfig;
   db: DbAdapter;
@@ -182,6 +291,22 @@ export function createApiServer(options: ApiServerOptions): http.Server {
     config.rateLimitWindowMs,
     config.featureRequestRateLimitMax,
   );
+  const gateLoginLimiter = new RateLimiter(
+    config.rateLimitWindowMs,
+    Math.min(config.rateLimitSensitiveMax, 10),
+  );
+  const gateSecret = config.appAccessPassword
+    ? crypto
+        .createHash('sha256')
+        .update(`mercadin-gate-v1:${config.appAccessPassword}:${config.apiAdminToken ?? ''}`)
+        .digest('hex')
+    : null;
+
+  const isHttpsRequest = (req: IncomingMessage): boolean => {
+    const proto = req.headers['x-forwarded-proto'];
+    const raw = Array.isArray(proto) ? proto[0] : proto;
+    return config.nodeEnv === 'production' || (typeof raw === 'string' && raw.split(',')[0]?.trim() === 'https');
+  };
 
   const clientIpFor = (req: IncomingMessage): string =>
     getClientIp(req, config.trustProxy, config.trustProxyHops);
@@ -289,6 +414,76 @@ export function createApiServer(options: ApiServerOptions): http.Server {
           });
         }
         return;
+      }
+
+      // Optional server-side access gate (stateless HMAC __session cookie, Firebase Hosting compatible)
+      if (gateSecret && config.appAccessPassword) {
+        res.setHeader('Cache-Control', 'private, no-store');
+
+        if (pathname === '/auth/login' && (method === 'GET' || method === 'HEAD')) {
+          const hasError = parsedUrl.searchParams.get('error') === '1';
+          const html = renderGateLoginHtml(hasError);
+          applySecurityHeaders(res, true);
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Content-Length', Buffer.byteLength(html));
+          res.end(method === 'HEAD' ? undefined : html);
+          return;
+        }
+
+        if (pathname === '/auth/login' && method === 'POST') {
+          const clientIp = clientIpFor(req);
+          if (!checkRateLimit(res, gateLoginLimiter, `gate:${clientIp}`)) {
+            return;
+          }
+          const form = await readFormBody(req, 4096);
+          const password = form.get('password') ?? '';
+          if (!verifySecretString(password, config.appAccessPassword)) {
+            res.statusCode = 303;
+            res.setHeader('Location', '/auth/login?error=1');
+            res.end();
+            return;
+          }
+          const token = createGateSessionCookieValue(gateSecret, GATE_SESSION_TTL_SECONDS);
+          const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+          res.setHeader(
+            'Set-Cookie',
+            `__session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${GATE_SESSION_TTL_SECONDS}${secureFlag}`,
+          );
+          res.statusCode = 303;
+          res.setHeader('Location', '/');
+          res.end();
+          return;
+        }
+
+        if (pathname === '/auth/logout' && method === 'POST') {
+          const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+          res.setHeader(
+            'Set-Cookie',
+            `__session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag}`,
+          );
+          res.statusCode = 303;
+          res.setHeader('Location', '/auth/login');
+          res.end();
+          return;
+        }
+
+        const hasGateCookie = verifyGateSessionCookie(req.headers.cookie, gateSecret);
+        const hasAdminBearer =
+          pathname.startsWith('/api/') &&
+          Boolean(config.apiAdminToken) &&
+          verifyBearerToken(req.headers.authorization, config.apiAdminToken ?? '');
+
+        if (!hasGateCookie && !hasAdminBearer) {
+          if (pathname.startsWith('/api/')) {
+            sendJson(res, 401, { error: 'Unauthorized' });
+            return;
+          }
+          res.statusCode = 302;
+          res.setHeader('Location', '/auth/login');
+          res.end();
+          return;
+        }
       }
 
       if (pathname.startsWith('/api/')) {
@@ -492,6 +687,12 @@ export function createApiServer(options: ApiServerOptions): http.Server {
         }
 
         if (pathname === '/api/v1/products' && method === 'GET') {
+          if (
+            (config.productsApiRequireAuth || config.nodeEnv === 'production') &&
+            !requireAdminAuth(req, res, 'Products API requires API_ADMIN_TOKEN in production')
+          ) {
+            return;
+          }
           const rawQuery = Object.fromEntries(parsedUrl.searchParams.entries());
           const parsedQuery = ListProductsQuerySchema.safeParse(rawQuery);
           if (!parsedQuery.success) {
@@ -508,6 +709,12 @@ export function createApiServer(options: ApiServerOptions): http.Server {
         }
 
         if (pathname === '/api/v1/products' && method === 'POST') {
+          if (
+            (config.productsApiRequireAuth || config.nodeEnv === 'production') &&
+            !requireAdminAuth(req, res, 'Products API requires API_ADMIN_TOKEN in production')
+          ) {
+            return;
+          }
           const rawBody = await readJsonBody(req);
           const parsedBody = CreateProductBodySchema.safeParse(rawBody);
           if (!parsedBody.success) {
@@ -603,6 +810,7 @@ export function createApiServer(options: ApiServerOptions): http.Server {
     snapshotAdminLimiter.dispose();
     aiLimiter.dispose();
     featureRequestLimiter.dispose();
+    gateLoginLimiter.dispose();
   });
 
   return server;

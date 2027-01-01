@@ -384,4 +384,122 @@ describe('apps/api HTTP server', () => {
     });
     expect(limited.status).toBe(429);
   });
+
+  it('requires API_ADMIN_TOKEN on /api/v1/products when in production or enabled by flag', async () => {
+    const prodNoToken = await startTestServer({ nodeEnv: 'production', apiAdminToken: null });
+    expect((await fetch(`${prodNoToken.baseUrl}/api/v1/products`)).status).toBe(503);
+
+    const flagged = await startTestServer({
+      productsApiRequireAuth: true,
+      apiAdminToken: 'prod-token-xyz',
+    });
+    expect((await fetch(`${flagged.baseUrl}/api/v1/products`)).status).toBe(401);
+    expect(
+      (
+        await fetch(`${flagged.baseUrl}/api/v1/products`, {
+          headers: { Authorization: 'Bearer wrong' },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await fetch(`${flagged.baseUrl}/api/v1/products`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Arroz', priceCents: 1000, unit: 'un' }),
+        })
+      ).status,
+    ).toBe(401);
+
+    const okCreate = await fetch(`${flagged.baseUrl}/api/v1/products`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer prod-token-xyz',
+      },
+      body: JSON.stringify({ name: 'Arroz', priceCents: 1000, unit: 'un' }),
+    });
+    expect(okCreate.status).toBe(201);
+
+    const okList = await fetch(`${flagged.baseUrl}/api/v1/products`, {
+      headers: { Authorization: 'Bearer prod-token-xyz' },
+    });
+    expect(okList.status).toBe(200);
+  });
+
+  it('enforces optional APP_ACCESS_PASSWORD gate with __session cookie', async () => {
+    const { baseUrl } = await startTestServer(
+      {
+        appAccessPassword: 'store-secret-password',
+        apiAdminToken: 'admin-bearer-token',
+      },
+      { withStatic: true },
+    );
+
+    // Health check stays unauthenticated for Cloud Run probes.
+    expect((await fetch(`${baseUrl}/health`)).status).toBe(200);
+
+    // Browser navigation redirects to /auth/login and disables caching.
+    const gatedPage = await fetch(`${baseUrl}/`, { redirect: 'manual' });
+    expect(gatedPage.status).toBe(302);
+    expect(gatedPage.headers.get('location')).toBe('/auth/login');
+    expect(gatedPage.headers.get('cache-control')).toBe('private, no-store');
+
+    // Login page renders clean HTML form.
+    const loginPage = await fetch(`${baseUrl}/auth/login`);
+    expect(loginPage.status).toBe(200);
+    expect(await loginPage.text()).toContain('action="/auth/login"');
+
+    // Unauthenticated API calls return 401; admin Bearer still works.
+    expect((await fetch(`${baseUrl}/api/v1/info`)).status).toBe(401);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/v1/info`, {
+          headers: { Authorization: 'Bearer admin-bearer-token' },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Wrong password redirects back with ?error=1.
+    const badLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'password=wrong-password',
+    });
+    expect(badLogin.status).toBe(303);
+    expect(badLogin.headers.get('location')).toBe('/auth/login?error=1');
+
+    // Correct password sets HttpOnly __session cookie and redirects to /.
+    const okLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'password=store-secret-password',
+    });
+    expect(okLogin.status).toBe(303);
+    expect(okLogin.headers.get('location')).toBe('/');
+    const setCookie = okLogin.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain('__session=');
+    expect(setCookie).toContain('HttpOnly');
+
+    const cookiePair = setCookie.split(';')[0] ?? '';
+
+    // Authenticated requests can access SPA and API.
+    const authedPage = await fetch(`${baseUrl}/`, { headers: { Cookie: cookiePair } });
+    expect(authedPage.status).toBe(200);
+    expect(await authedPage.text()).toContain('Mercadin');
+
+    const authedInfo = await fetch(`${baseUrl}/api/v1/info`, { headers: { Cookie: cookiePair } });
+    expect(authedInfo.status).toBe(200);
+
+    // Logout clears cookie.
+    const logout = await fetch(`${baseUrl}/auth/logout`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { Cookie: cookiePair },
+    });
+    expect(logout.status).toBe(303);
+    expect(logout.headers.get('set-cookie')).toContain('Max-Age=0');
+  });
 });

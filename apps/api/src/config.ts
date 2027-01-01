@@ -44,6 +44,8 @@ export const ApiConfigSchema = z.object({
   RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(120),
   RATE_LIMIT_SENSITIVE_MAX: z.coerce.number().int().min(1).default(20),
   API_ADMIN_TOKEN: OptionalString,
+  APP_ACCESS_PASSWORD: OptionalString,
+  PRODUCTS_API_REQUIRE_AUTH: BooleanFromEnv,
   SNAPSHOT_STORAGE: z.enum(['local', 'none', 'gcs', 's3']).default('local'),
   SNAPSHOT_LOCAL_DIR: z.string().min(1).default('./data/snapshots'),
   SNAPSHOT_INTERVAL_MS: z.coerce.number().int().min(0).default(0),
@@ -83,6 +85,8 @@ export interface ApiConfig {
   rateLimitMax: number;
   rateLimitSensitiveMax: number;
   apiAdminToken: string | null;
+  appAccessPassword: string | null;
+  productsApiRequireAuth: boolean;
   snapshotStorage: SnapshotStorageKind;
   snapshotLocalDir: string;
   snapshotIntervalMs: number;
@@ -121,6 +125,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     rateLimitMax: parsed.RATE_LIMIT_MAX,
     rateLimitSensitiveMax: parsed.RATE_LIMIT_SENSITIVE_MAX,
     apiAdminToken: parsed.API_ADMIN_TOKEN,
+    appAccessPassword: parsed.APP_ACCESS_PASSWORD,
+    productsApiRequireAuth: parsed.PRODUCTS_API_REQUIRE_AUTH,
     snapshotStorage: parsed.SNAPSHOT_STORAGE,
     snapshotLocalDir: parsed.SNAPSHOT_LOCAL_DIR,
     snapshotIntervalMs: parsed.SNAPSHOT_INTERVAL_MS,
