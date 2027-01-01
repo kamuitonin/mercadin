@@ -322,6 +322,11 @@ function sha256(value: string): Buffer {
   return crypto.createHash('sha256').update(value, 'utf8').digest();
 }
 
+export function verifySecretString(provided: string, expected: string): boolean {
+  if (!expected || !provided) return false;
+  return crypto.timingSafeEqual(sha256(provided), sha256(expected));
+}
+
 export function verifyBearerToken(
   authHeader: string | string[] | undefined,
   expectedToken: string,
@@ -335,6 +340,95 @@ export function verifyBearerToken(
   if (!provided) return false;
   // Hash both sides so timingSafeEqual always receives equal-length buffers.
   return crypto.timingSafeEqual(sha256(provided), sha256(expectedToken));
+}
+
+const GATE_COOKIE_NAME = '__session';
+const HEX_64 = /^[0-9a-f]{64}$/i;
+
+export function createGateSessionCookieValue(
+  secret: string,
+  ttlSeconds: number,
+  nowMs = Date.now(),
+): string {
+  const expiresAtMs = nowMs + Math.max(1, Math.floor(ttlSeconds)) * 1000;
+  const payload = String(expiresAtMs);
+  const sig = crypto.createHmac('sha256', secret).update(payload, 'utf8').digest('hex');
+  return `${payload}.${sig}`;
+}
+
+export function verifyGateSessionCookie(
+  cookieHeader: string | string[] | undefined,
+  secret: string,
+  nowMs = Date.now(),
+): boolean {
+  if (!secret || !cookieHeader) return false;
+  const raw = Array.isArray(cookieHeader) ? cookieHeader.join('; ') : cookieHeader;
+  const parts = raw.split(';');
+  let value: string | null = null;
+  for (const part of parts) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const name = part.slice(0, eqIdx).trim();
+    if (name === GATE_COOKIE_NAME) {
+      value = part.slice(eqIdx + 1).trim();
+      break;
+    }
+  }
+  if (!value) return false;
+  const dotIdx = value.indexOf('.');
+  if (dotIdx <= 0 || dotIdx !== value.lastIndexOf('.')) return false;
+  const payload = value.slice(0, dotIdx);
+  const sigHex = value.slice(dotIdx + 1);
+  if (!/^\d+$/.test(payload) || !HEX_64.test(sigHex)) return false;
+
+  const expiresAtMs = Number(payload);
+  if (!Number.isSafeInteger(expiresAtMs) || nowMs >= expiresAtMs) return false;
+
+  const expectedSigHex = crypto.createHmac('sha256', secret).update(payload, 'utf8').digest('hex');
+  return crypto.timingSafeEqual(
+    Buffer.from(sigHex, 'hex'),
+    Buffer.from(expectedSigHex, 'hex'),
+  );
+}
+
+export async function readFormBody(
+  req: IncomingMessage,
+  maxBytes = 4096,
+): Promise<URLSearchParams> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
+    req.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        req.pause();
+        fail(new HttpError(413, 'Request body too large'));
+        return;
+      }
+      chunks.push(buf);
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      const text = Buffer.concat(chunks).toString('utf8');
+      resolve(new URLSearchParams(text));
+    });
+
+    req.on('error', (err) => {
+      fail(new HttpError(400, `Failed to read request body: ${err.message}`));
+    });
+  });
 }
 
 export function escapeHtml(input: string): string {

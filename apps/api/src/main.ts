@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createAuthService, runAuthMigrations } from '@mercadin/auth';
 import { createMercadinService, runMigrations } from '@mercadin/core';
 import { BetterSqlite3Adapter } from '@mercadin/core/node';
 import { loadConfig } from './config.js';
@@ -36,12 +37,15 @@ async function main(): Promise<void> {
   const db = new BetterSqlite3Adapter(config.databasePath);
   await db.init();
   await runMigrations(db);
+  await runAuthMigrations(db);
   const service = createMercadinService(db);
+  const authService = createAuthService(db);
 
   const server = createApiServer({
     config,
     db,
     service,
+    authService,
     storage,
     logger,
     dbPath: config.databasePath,

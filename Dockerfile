@@ -45,6 +45,12 @@ COPY --from=builder --chown=mercadin:mercadin /app/node_modules ./node_modules
 COPY --from=builder --chown=mercadin:mercadin /app/packages/core/package.json ./packages/core/
 COPY --from=builder --chown=mercadin:mercadin /app/packages/core/dist ./packages/core/dist
 COPY --from=builder --chown=mercadin:mercadin /app/packages/core/node_modules ./packages/core/node_modules
+COPY --from=builder --chown=mercadin:mercadin /app/packages/auth/package.json ./packages/auth/
+COPY --from=builder --chown=mercadin:mercadin /app/packages/auth/dist ./packages/auth/dist
+COPY --from=builder --chown=mercadin:mercadin /app/packages/auth/node_modules ./packages/auth/node_modules
+COPY --from=builder --chown=mercadin:mercadin /app/packages/ai/package.json ./packages/ai/
+COPY --from=builder --chown=mercadin:mercadin /app/packages/ai/dist ./packages/ai/dist
+COPY --from=builder --chown=mercadin:mercadin /app/packages/ai/node_modules ./packages/ai/node_modules
 COPY --from=builder --chown=mercadin:mercadin /app/apps/api/package.json ./apps/api/
 COPY --from=builder --chown=mercadin:mercadin /app/apps/api/dist ./apps/api/dist
 COPY --from=builder --chown=mercadin:mercadin /app/apps/api/node_modules ./apps/api/node_modules

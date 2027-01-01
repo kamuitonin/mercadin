@@ -197,6 +197,9 @@ importers:
       '@mercadin/ai':
         specifier: workspace:*
         version: link:../../packages/ai
+      '@mercadin/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
       '@mercadin/core':
         specifier: workspace:*
         version: link:../../packages/core

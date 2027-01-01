@@ -3,6 +3,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { createAuthService, runAuthMigrations } from '@mercadin/auth';
 import { createMercadinService, runMigrations } from '@mercadin/core';
 import { BetterSqlite3Adapter } from '@mercadin/core/node';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -39,7 +40,9 @@ async function startTestServer(
   const db = new BetterSqlite3Adapter(dbPath);
   await db.init();
   await runMigrations(db);
+  await runAuthMigrations(db);
   const service = createMercadinService(db);
+  const authService = createAuthService(db);
 
   const config: ApiConfig = {
     ...loadConfig({}),
@@ -53,6 +56,7 @@ async function startTestServer(
     config,
     db,
     service,
+    authService,
     storage,
     logger,
     dbPath,
@@ -383,5 +387,227 @@ describe('apps/api HTTP server', () => {
       }),
     });
     expect(limited.status).toBe(429);
+  });
+
+  it('requires API_ADMIN_TOKEN on /api/v1/products when in production or enabled by flag', async () => {
+    const prodNoToken = await startTestServer({ nodeEnv: 'production', apiAdminToken: null });
+    expect((await fetch(`${prodNoToken.baseUrl}/api/v1/products`)).status).toBe(503);
+
+    const flagged = await startTestServer({
+      productsApiRequireAuth: true,
+      apiAdminToken: 'prod-token-xyz',
+    });
+    expect((await fetch(`${flagged.baseUrl}/api/v1/products`)).status).toBe(401);
+    expect(
+      (
+        await fetch(`${flagged.baseUrl}/api/v1/products`, {
+          headers: { Authorization: 'Bearer wrong' },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await fetch(`${flagged.baseUrl}/api/v1/products`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Arroz', priceCents: 1000, unit: 'un' }),
+        })
+      ).status,
+    ).toBe(401);
+
+    const okCreate = await fetch(`${flagged.baseUrl}/api/v1/products`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer prod-token-xyz',
+      },
+      body: JSON.stringify({ name: 'Arroz', priceCents: 1000, unit: 'un' }),
+    });
+    expect(okCreate.status).toBe(201);
+
+    const okList = await fetch(`${flagged.baseUrl}/api/v1/products`, {
+      headers: { Authorization: 'Bearer prod-token-xyz' },
+    });
+    expect(okList.status).toBe(200);
+  });
+
+  it('enforces optional APP_ACCESS_PASSWORD gate with __session cookie', async () => {
+    const { baseUrl } = await startTestServer(
+      {
+        appAccessPassword: 'store-secret-password',
+        apiAdminToken: 'admin-bearer-token',
+      },
+      { withStatic: true },
+    );
+
+    // Health check stays unauthenticated for Cloud Run probes.
+    expect((await fetch(`${baseUrl}/health`)).status).toBe(200);
+
+    // Browser navigation redirects to /auth/login and disables caching.
+    const gatedPage = await fetch(`${baseUrl}/`, { redirect: 'manual' });
+    expect(gatedPage.status).toBe(302);
+    expect(gatedPage.headers.get('location')).toBe('/auth/login');
+    expect(gatedPage.headers.get('cache-control')).toBe('private, no-store');
+
+    // Login page renders clean HTML form.
+    const loginPage = await fetch(`${baseUrl}/auth/login`);
+    expect(loginPage.status).toBe(200);
+    expect(await loginPage.text()).toContain('action="/auth/login"');
+
+    // Unauthenticated API calls return 401; admin Bearer still works.
+    expect((await fetch(`${baseUrl}/api/v1/info`)).status).toBe(401);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/v1/info`, {
+          headers: { Authorization: 'Bearer admin-bearer-token' },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Wrong password redirects back with ?error=1.
+    const badLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'password=wrong-password',
+    });
+    expect(badLogin.status).toBe(303);
+    expect(badLogin.headers.get('location')).toBe('/auth/login?error=1');
+
+    // Correct password sets HttpOnly __session cookie and redirects to /.
+    const okLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'password=store-secret-password',
+    });
+    expect(okLogin.status).toBe(303);
+    expect(okLogin.headers.get('location')).toBe('/');
+    const setCookie = okLogin.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain('__session=');
+    expect(setCookie).toContain('HttpOnly');
+
+    const cookiePair = setCookie.split(';')[0] ?? '';
+
+    // Authenticated requests can access SPA and API.
+    const authedPage = await fetch(`${baseUrl}/`, { headers: { Cookie: cookiePair } });
+    expect(authedPage.status).toBe(200);
+    expect(await authedPage.text()).toContain('Mercadin');
+
+    const authedInfo = await fetch(`${baseUrl}/api/v1/info`, { headers: { Cookie: cookiePair } });
+    expect(authedInfo.status).toBe(200);
+
+    // Logout clears cookie.
+    const logout = await fetch(`${baseUrl}/auth/logout`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { Cookie: cookiePair },
+    });
+    expect(logout.status).toBe(303);
+    expect(logout.headers.get('set-cookie')).toContain('Max-Age=0');
+  });
+
+  it('supports opt-in multi-device server RPC with strict allowlist and production auth', async () => {
+    const disabled = await startTestServer({ serverSyncEnabled: false });
+    const infoDisabled = (await (await fetch(`${disabled.baseUrl}/api/v1/info`)).json()) as {
+      storageMode: string;
+    };
+    expect(infoDisabled.storageMode).toBe('local');
+    expect(
+      (
+        await fetch(`${disabled.baseUrl}/api/v1/rpc`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope: 'core', method: 'listProducts', args: [] }),
+        })
+      ).status,
+    ).toBe(503);
+
+    // Production without APP_ACCESS_PASSWORD or API_ADMIN_TOKEN fails closed.
+    const prodClosed = await startTestServer({
+      nodeEnv: 'production',
+      appAccessPassword: null,
+      apiAdminToken: null,
+    });
+    expect(
+      (
+        await fetch(`${prodClosed.baseUrl}/api/v1/rpc`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope: 'core', method: 'listProducts', args: [] }),
+        })
+      ).status,
+    ).toBe(503);
+
+    // Server mode with APP_ACCESS_PASSWORD gate works seamlessly via __session cookie.
+    const gated = await startTestServer({
+      nodeEnv: 'production',
+      appAccessPassword: 'pilot-password',
+      apiAdminToken: 'admin-token',
+    });
+
+    // Unauthenticated RPC denied.
+    expect(
+      (
+        await fetch(`${gated.baseUrl}/api/v1/rpc`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope: 'core', method: 'listProducts', args: [] }),
+        })
+      ).status,
+    ).toBe(401);
+
+    const loginRes = await fetch(`${gated.baseUrl}/auth/login`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'password=pilot-password',
+    });
+    const cookiePair = (loginRes.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+
+    const rpc = async (scope: 'core' | 'auth', method: string, args: unknown[] = []) =>
+      fetch(`${gated.baseUrl}/api/v1/rpc`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookiePair },
+        body: JSON.stringify({ scope, method, args }),
+      });
+
+    // Info advertises server storage mode.
+    const info = (await (
+      await fetch(`${gated.baseUrl}/api/v1/info`, { headers: { Cookie: cookiePair } })
+    ).json()) as { storageMode: string };
+    expect(info.storageMode).toBe('server');
+
+    // Rejects unknown / prototype methods.
+    expect((await rpc('core', 'constructor', [])).status).toBe(400);
+    expect((await rpc('core', '__proto__', [])).status).toBe(400);
+    expect((await rpc('auth', 'nonExistentMethod', [])).status).toBe(400);
+
+    // Core RPC: create and list products on shared server DB.
+    const createRes = await rpc('core', 'createProduct', [
+      { name: 'Leite RPC 1L', priceCents: 650, unit: 'un' },
+    ]);
+    expect(createRes.status).toBe(200);
+    const listRes = await rpc('core', 'listProducts', []);
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as { result: Array<{ name: string }> };
+    expect(listBody.result.map((p) => p.name)).toContain('Leite RPC 1L');
+
+    // Auth RPC: enable auth and log in with password across devices.
+    const cfgBefore = (await (await rpc('auth', 'getAuthConfig')).json()) as {
+      result: { enabled: boolean };
+    };
+    expect(cfgBefore.result.enabled).toBe(false);
+
+    const enableRes = await rpc('auth', 'enableAuth', [
+      { username: 'owner', displayName: 'Dono', password: 'StrongPassword123!' },
+    ]);
+    expect(enableRes.status).toBe(200);
+
+    const loginOk = await rpc('auth', 'loginWithPassword', ['owner', 'StrongPassword123!']);
+    expect(loginOk.status).toBe(200);
+
+    const loginBad = await rpc('auth', 'loginWithPassword', ['owner', 'WrongPassword!']);
+    expect(loginBad.status).toBe(422);
   });
 });
