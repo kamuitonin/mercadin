@@ -17,6 +17,10 @@
   <img alt="SQLite" src="https://img.shields.io/badge/database-SQLite-161614.svg" />
 </p>
 
+<p align="center">
+  <strong>🇧🇷 Português</strong> · <a href="README.en.md">🇺🇸 English</a>
+</p>
+
 > **Escolha como rodar o Mercadin**
 >
 > - **No seu computador/tablet (100% local e gratuito):**

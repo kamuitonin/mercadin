@@ -12,6 +12,10 @@
   <sub>Se você é desenvolvedor(a) ou técnico(a), veja o <a href="README.md">README técnico</a>.</sub>
 </p>
 
+<p align="center">
+  <strong>🇧🇷 Português</strong> · <a href="GET-STARTED.md">🇺🇸 English</a>
+</p>
+
 ---
 
 ## O que o Mercadin faz no seu balcão
