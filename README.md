@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-161614.svg" /></a>
-  <img alt="Node.js >= 20" src="https://img.shields.io/badge/node-%3E%3D20-161614.svg" />
+  <img alt="Node.js 20+" src="https://img.shields.io/badge/node-%3E%3D20-161614.svg" />
   <img alt="Vue 3" src="https://img.shields.io/badge/frontend-Vue%203-161614.svg" />
   <img alt="SQLite" src="https://img.shields.io/badge/database-SQLite-161614.svg" />
 </p>
