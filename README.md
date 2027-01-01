@@ -17,8 +17,13 @@
   <img alt="SQLite" src="https://img.shields.io/badge/database-SQLite-161614.svg" />
 </p>
 
-> **Dono(a) de mercadinho e não é da área de tecnologia?**
-> Comece pelo guia passo a passo sem termos técnicos (com texto pronto para pedir à IA instalar para você): **[COMECE-AQUI.md](COMECE-AQUI.md)**
+> **Escolha como rodar o Mercadin**
+>
+> - **No seu computador/tablet (100% local e gratuito):**
+>   - Não é técnico(a)? → **[COMECE-AQUI.md](COMECE-AQUI.md)** *(guia passo a passo com texto pronto para pedir à IA instalar para você)*
+>   - É dev? → **[Quickstart em 2 comandos](#quickstart-local-2-comandos-sem-conta-em-nuvem)** (`pnpm install` + `pnpm dev`)
+> - **Na sua própria nuvem / servidor (clonando o repo ou via Docker):**
+>   - **[Guias de Deploy (`docs/deploy/`)](docs/deploy/README.md)** — Docker, Google Cloud Run, VPS (Caddy), Fly.io e Railway.
 
 ---
 

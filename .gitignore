@@ -44,7 +44,9 @@ mercadin.html
 .cloudflare/
 
 # Installed agent skills (restored reproducibly from skills-lock.json via `npx -y skills@latest install`)
-.agents/skills/
+# Keep project-owned skills tracked.
+.agents/skills/*
+!.agents/skills/mercadin-onboarding/
 
 # Playwright E2E artifacts
 playwright-report/
