@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 16" width="24" height="16" role="img" aria-label="Canada">
+  <defs>
+    <clipPath id="r">
+      <rect width="24" height="16" rx="2" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#r)">
+    <rect width="24" height="16" fill="#FFFFFF" />
+    <rect width="6" height="16" fill="#D80621" />
+    <rect x="18" width="6" height="16" fill="#D80621" />
+    <path fill="#D80621" d="M12,2.4 L12.9,4.9 L14.1,4.4 L13.5,7.3 L15.1,5.9 L15.5,6.8 L16.8,6.5 L16.3,8.1 L17.1,8.5 L14.9,10.3 L15.2,11.2 L12.4,10.9 L12.4,13.6 L11.6,13.6 L11.6,10.9 L8.8,11.2 L9.1,10.3 L6.9,8.5 L7.7,8.1 L7.2,6.5 L8.5,6.8 L8.9,5.9 L10.5,7.3 L9.9,4.4 L11.1,4.9 Z" />
+  </g>
+</svg>

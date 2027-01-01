@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="COMECE-AQUI.md">🇧🇷 Português</a> · <strong>🇺🇸 English</strong>
+  <a href="COMECE-AQUI.md"><img src="assets/flags/br.svg" alt="BR" width="18" /> Português</a> · <strong><img src="assets/flags/ca.svg" alt="CA" width="18" /> English</strong>
 </p>
 
 ---

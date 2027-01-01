@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <strong>🇧🇷 Português</strong> · <a href="README.en.md">🇺🇸 English</a>
+  <strong><img src="assets/flags/br.svg" alt="BR" width="18" /> Português</strong> · <a href="README.en.md"><img src="assets/flags/ca.svg" alt="CA" width="18" /> English</a>
 </p>
 
 > **Escolha como rodar o Mercadin**
