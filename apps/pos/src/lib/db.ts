@@ -1,6 +1,7 @@
 import { createAuthService, runAuthMigrations, type AuthService } from '@mercadin/auth';
 import { createMercadinService, runMigrations, type MercadinService } from '@mercadin/core';
 import { SqlJsAdapter, deleteSqlJsDatabase } from '@mercadin/core/web';
+import { createRemoteServiceProxy, detectServerStorageMode } from './remote';
 
 declare global {
   interface Window {
@@ -85,7 +86,8 @@ export type AppProfile = 'production' | 'simulation';
 export type AppContext = {
   profile: AppProfile;
   dbName: string;
-  db: SqlJsAdapter;
+  db: SqlJsAdapter | null;
+  storageMode: 'local' | 'server';
   service: MercadinService;
   rawService: MercadinService;
   authService: AuthService | null;
@@ -205,6 +207,22 @@ let activeContext: AppContext | null = null;
 let initPromise: Promise<AppContext> | null = null;
 
 async function bootContext(profile: AppProfile): Promise<AppContext> {
+  if (profile === 'production' && (await detectServerStorageMode())) {
+    const remoteCore = createRemoteServiceProxy<MercadinService>('core');
+    const remoteAuth = createRemoteServiceProxy<AuthService>('auth');
+    const ctx: AppContext = {
+      profile,
+      dbName: 'mercadin-server',
+      db: null,
+      storageMode: 'server',
+      service: remoteCore,
+      rawService: remoteCore,
+      authService: remoteAuth,
+    };
+    activeContext = ctx;
+    return ctx;
+  }
+
   const dbName = getDbNameForProfile(profile);
   const verifiedWasm = await loadVerifiedWasmBinary();
   const db = new SqlJsAdapter(
@@ -263,6 +281,7 @@ async function bootContext(profile: AppProfile): Promise<AppContext> {
     profile,
     dbName,
     db,
+    storageMode: 'local',
     service,
     rawService: service,
     authService,
@@ -289,7 +308,7 @@ export async function switchAppProfile(profile: AppProfile): Promise<AppContext>
   }
   if (activeContext) {
     try {
-      await activeContext.db.close();
+      await activeContext.db?.close();
     } catch {
       // ignore close errors
     }
@@ -304,7 +323,7 @@ export async function switchAppProfile(profile: AppProfile): Promise<AppContext>
 export async function deleteSimulationProfile(): Promise<AppContext> {
   if (activeContext && activeContext.profile === 'simulation') {
     try {
-      await activeContext.db.close();
+      await activeContext.db?.close();
     } catch {
       // ignore close errors
     }

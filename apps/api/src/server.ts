@@ -8,10 +8,12 @@ import {
   extractStockFromImage,
   extractStockFromText,
 } from '@mercadin/ai';
+import type { AuthService } from '@mercadin/auth';
 import type { DbAdapter, MercadinService } from '@mercadin/core';
 import { z } from 'zod';
 import type { ApiConfig } from './config.js';
 import type { Logger } from './logger.js';
+import { executeRpcCall, RpcRequestSchema } from './rpc.js';
 import {
   applySecurityHeaders,
   createGateSessionCookieValue,
@@ -255,6 +257,7 @@ export interface ApiServerOptions {
   config: ApiConfig;
   db: DbAdapter;
   service: MercadinService;
+  authService?: AuthService | null;
   storage: SnapshotStorage;
   logger: Logger;
   dbPath?: string;
@@ -263,6 +266,7 @@ export interface ApiServerOptions {
 
 export function createApiServer(options: ApiServerOptions): http.Server {
   const { config, db, service, storage, logger } = options;
+  const authService = options.authService ?? null;
   const dbPath = options.dbPath ?? config.databasePath;
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
   const staticRoot = config.staticDir ? path.resolve(config.staticDir) : null;
@@ -294,6 +298,10 @@ export function createApiServer(options: ApiServerOptions): http.Server {
   const gateLoginLimiter = new RateLimiter(
     config.rateLimitWindowMs,
     Math.min(config.rateLimitSensitiveMax, 10),
+  );
+  const rpcLimiter = new RateLimiter(
+    config.rateLimitWindowMs,
+    Math.max(config.rateLimitMax, 300),
   );
   const gateSecret = config.appAccessPassword
     ? crypto
@@ -510,6 +518,51 @@ export function createApiServer(options: ApiServerOptions): http.Server {
           return;
         }
 
+        // Server RPC runs on its own higher-capacity limiter so normal POS flows are not throttled at 20 req/min.
+        if (pathname === '/api/v1/rpc' && method === 'POST') {
+          if (!checkRateLimit(res, rpcLimiter, `rpc:${clientIp}`)) {
+            return;
+          }
+          if (!config.serverSyncEnabled) {
+            sendJson(res, 503, { error: 'Server sync RPC is disabled' });
+            return;
+          }
+          if (
+            config.nodeEnv === 'production' &&
+            !config.appAccessPassword &&
+            !requireAdminAuth(
+              req,
+              res,
+              'Server RPC requires APP_ACCESS_PASSWORD or API_ADMIN_TOKEN in production',
+            )
+          ) {
+            return;
+          }
+          const rawBody = await readJsonBody(req, 4_000_000);
+          const parsedBody = RpcRequestSchema.safeParse(rawBody);
+          if (!parsedBody.success) {
+            sendJson(res, 400, { error: formatZodError(parsedBody.error) });
+            return;
+          }
+          try {
+            const result = await executeRpcCall({
+              scope: parsedBody.data.scope,
+              method: parsedBody.data.method,
+              args: parsedBody.data.args,
+              service,
+              authService,
+            });
+            sendJson(res, 200, { result });
+          } catch (err) {
+            if (err instanceof HttpError) {
+              throw err;
+            }
+            const errorObj = err instanceof Error ? err : new Error(String(err));
+            sendJson(res, 422, { error: errorObj.message, name: errorObj.name });
+          }
+          return;
+        }
+
         if (!checkRateLimit(res, generalLimiter, `gen:${clientIp}`)) {
           return;
         }
@@ -522,6 +575,7 @@ export function createApiServer(options: ApiServerOptions): http.Server {
         if (pathname === '/api/v1/info' && method === 'GET') {
           sendJson(res, 200, {
             name: '@mercadin/api',
+            storageMode: config.serverSyncEnabled ? 'server' : 'local',
             aiProxyEnabled: Boolean(config.geminiApiKey),
             featureRequestsEnabled: Boolean(config.githubIssuesToken && config.githubIssuesRepo),
           });
@@ -811,6 +865,7 @@ export function createApiServer(options: ApiServerOptions): http.Server {
     aiLimiter.dispose();
     featureRequestLimiter.dispose();
     gateLoginLimiter.dispose();
+    rpcLimiter.dispose();
   });
 
   return server;

@@ -10,6 +10,16 @@ const BooleanFromEnv = z
     return norm === 'true' || norm === '1' || norm === 'yes';
   });
 
+const BooleanFromEnvDefaultTrue = z
+  .union([z.boolean(), z.string()])
+  .optional()
+  .transform((val) => {
+    if (typeof val === 'boolean') return val;
+    if (!val) return true;
+    const norm = val.trim().toLowerCase();
+    return norm !== 'false' && norm !== '0' && norm !== 'no';
+  });
+
 const OptionalString = z
   .string()
   .optional()
@@ -46,6 +56,7 @@ export const ApiConfigSchema = z.object({
   API_ADMIN_TOKEN: OptionalString,
   APP_ACCESS_PASSWORD: OptionalString,
   PRODUCTS_API_REQUIRE_AUTH: BooleanFromEnv,
+  SERVER_SYNC_ENABLED: BooleanFromEnvDefaultTrue,
   SNAPSHOT_STORAGE: z.enum(['local', 'none', 'gcs', 's3']).default('local'),
   SNAPSHOT_LOCAL_DIR: z.string().min(1).default('./data/snapshots'),
   SNAPSHOT_INTERVAL_MS: z.coerce.number().int().min(0).default(0),
@@ -87,6 +98,7 @@ export interface ApiConfig {
   apiAdminToken: string | null;
   appAccessPassword: string | null;
   productsApiRequireAuth: boolean;
+  serverSyncEnabled: boolean;
   snapshotStorage: SnapshotStorageKind;
   snapshotLocalDir: string;
   snapshotIntervalMs: number;
@@ -127,6 +139,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     apiAdminToken: parsed.API_ADMIN_TOKEN,
     appAccessPassword: parsed.APP_ACCESS_PASSWORD,
     productsApiRequireAuth: parsed.PRODUCTS_API_REQUIRE_AUTH,
+    serverSyncEnabled: parsed.SERVER_SYNC_ENABLED,
     snapshotStorage: parsed.SNAPSHOT_STORAGE,
     snapshotLocalDir: parsed.SNAPSHOT_LOCAL_DIR,
     snapshotIntervalMs: parsed.SNAPSHOT_INTERVAL_MS,

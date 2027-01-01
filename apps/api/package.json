@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@mercadin/ai": "workspace:*",
+    "@mercadin/auth": "workspace:*",
     "@mercadin/core": "workspace:*",
     "zod": "^3.24.0"
   },
