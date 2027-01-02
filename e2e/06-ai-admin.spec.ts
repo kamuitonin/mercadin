@@ -1,4 +1,9 @@
+import fs from 'node:fs';
 import { expect, test } from '@playwright/test';
+
+const { version: currentVersion } = JSON.parse(
+  fs.readFileSync(new URL('../apps/pos/package.json', import.meta.url), 'utf8'),
+) as { version: string };
 
 test.describe('AI Entry and Admin contract', () => {
   test('loads deterministic AI fuzzy draft, reviews matches, and commits stock entry', async ({ page }) => {
@@ -113,7 +118,7 @@ test.describe('AI Entry and Admin contract', () => {
     await page.getByTestId('admin-check-updates-btn').click();
 
     await expect(page.getByTestId('update-notifier-modal')).toBeVisible();
-    await expect(page.getByTestId('update-prompt-text')).toContainText('v0.1.0');
+    await expect(page.getByTestId('update-prompt-text')).toContainText(`v${currentVersion}`);
     await expect(page.getByTestId('update-prompt-text')).toContainText('v0.2.0');
     await page.getByTestId('update-notifier-modal').getByRole('button', { name: 'Fechar' }).first().click();
     await expect(page.getByTestId('sidebar-update-badge')).toContainText('v0.2.0');
