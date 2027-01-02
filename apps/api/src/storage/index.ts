@@ -1,5 +1,9 @@
 export type { SnapshotMeta, SnapshotStorage } from './types.js';
 export {
+  GcsSnapshotStorage,
+  type GcsSnapshotStorageOptions,
+} from './gcs.js';
+export {
   LocalDiskSnapshotStorage,
   type LocalDiskSnapshotStorageOptions,
 } from './local.js';
