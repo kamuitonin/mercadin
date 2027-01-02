@@ -387,6 +387,31 @@ describe('apps/api HTTP server', () => {
       }),
     });
     expect(limited.status).toBe(429);
+
+    const bugServer = await startTestServer(
+      {
+        githubIssuesToken: 'test-github-token-123',
+        githubIssuesRepo: 'owner/repo',
+        featureRequestRateLimitMax: 2,
+      },
+      { fetchImpl: mockFetch },
+    );
+
+    const bugCreated = await fetch(`${bugServer.baseUrl}/api/v1/feature-requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'bug',
+        title: 'Erro ao finalizar venda',
+        description: 'Ao confirmar o pagamento no Pix, a tela nao fecha.',
+        category: 'pos',
+        appVersion: '0.1.0',
+      }),
+    });
+    expect(bugCreated.status).toBe(201);
+    expect(capturedTitle).toBe('[Bug] Erro ao finalizar venda');
+    expect(capturedLabels).toEqual(['bug', 'triage:pending']);
+    expect(capturedBodyText).toContain('**Tipo:** Bug');
   });
 
   it('requires API_ADMIN_TOKEN on /api/v1/products when in production or enabled by flag', async () => {

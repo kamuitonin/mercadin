@@ -4,6 +4,7 @@ import { CheckCircle2, ExternalLink, MessageSquarePlus, Send, X } from 'lucide-v
 import { useStoreSettings } from '../composables/useStoreSettings';
 import { getCurrentAppVersion } from '../lib/updateChecker';
 
+type SubmissionType = 'feature' | 'bug';
 type Category = 'pos' | 'stock' | 'cash' | 'customers' | 'ai' | 'other';
 
 const emit = defineEmits<{
@@ -14,6 +15,7 @@ const emit = defineEmits<{
 const { t } = useStoreSettings();
 const appVersion = getCurrentAppVersion();
 
+const submissionType = ref<SubmissionType>('feature');
 const title = ref('');
 const category = ref<Category>('pos');
 const description = ref('');
@@ -21,7 +23,7 @@ const contact = ref('');
 const website = ref(''); // honeypot
 const submitting = ref(false);
 const errorMsg = ref<string | null>(null);
-const fallbackToGithub = ref(false);
+const fallbackReason = ref<'local' | 'server_unconfigured' | null>(null);
 const createdIssue = ref<{ number: number | null; url: string | null } | null>(null);
 
 const apiBase = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '').replace(
@@ -29,13 +31,16 @@ const apiBase = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? ''
   '',
 );
 
+const isBug = computed(() => submissionType.value === 'bug');
+
 const githubFallbackUrl = computed(() => {
   const url = new URL('https://github.com/kamuitonin/mercadin/issues/new');
-  url.searchParams.set('labels', 'feature-request,triage:pending');
-  url.searchParams.set('title', `[Feature] ${title.value.trim() || ''}`);
+  url.searchParams.set('labels', isBug.value ? 'bug,triage:pending' : 'feature-request,triage:pending');
+  url.searchParams.set('title', `${isBug.value ? '[Bug]' : '[Feature]'} ${title.value.trim() || ''}`);
   url.searchParams.set(
     'body',
     [
+      `**Tipo:** ${isBug.value ? 'Bug' : 'Sugestão de melhoria'}`,
       `**Categoria:** ${category.value}`,
       `**Versão do app:** ${appVersion}`,
       contact.value.trim() ? `**Contato (opcional):** ${contact.value.trim()}` : null,
@@ -56,13 +61,14 @@ async function handleSubmit() {
   if (!canSubmit.value || submitting.value) return;
   submitting.value = true;
   errorMsg.value = null;
-  fallbackToGithub.value = false;
+  fallbackReason.value = null;
 
   try {
     const res = await fetch(`${apiBase}/api/v1/feature-requests`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        type: submissionType.value,
         title: title.value.trim(),
         category: category.value,
         description: description.value.trim(),
@@ -72,8 +78,13 @@ async function handleSubmit() {
       }),
     });
 
-    if (res.status === 503 || res.status === 404) {
-      fallbackToGithub.value = true;
+    if (res.status === 503) {
+      fallbackReason.value = 'server_unconfigured';
+      return;
+    }
+
+    if (res.status === 404) {
+      fallbackReason.value = 'local';
       return;
     }
 
@@ -90,7 +101,7 @@ async function handleSubmit() {
     };
     emit('notify', t('featureReq.successToast'), 'success');
   } catch {
-    fallbackToGithub.value = true;
+    fallbackReason.value = 'local';
   } finally {
     submitting.value = false;
   }
@@ -143,7 +154,7 @@ async function handleSubmit() {
           <span>{{ t('featureReq.successTitle') }}</span>
         </div>
         <p class="text-xs text-[var(--status-success-fg)] opacity-90">
-          {{ t('featureReq.successHint') }}
+          {{ isBug ? t('featureReq.bugSuccessHint') : t('featureReq.successHint') }}
         </p>
         <div class="flex flex-wrap items-center gap-2">
           <a
@@ -170,6 +181,40 @@ async function handleSubmit() {
       <form v-else class="space-y-3.5" @submit.prevent="void handleSubmit()">
         <div>
           <label class="mb-1 block text-xs font-semibold text-ink-secondary">
+            {{ t('featureReq.fieldType') }}
+          </label>
+          <div class="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              data-testid="feature-request-type-feature"
+              class="rounded-md border px-3 py-2 text-xs font-semibold transition"
+              :class="
+                !isBug
+                  ? 'border-[var(--brand-accent)] bg-surface-subtle text-[var(--brand-accent-text)]'
+                  : 'border-border-hairline bg-surface-card text-ink-secondary hover:text-ink-primary'
+              "
+              @click="submissionType = 'feature'"
+            >
+              {{ t('featureReq.typeFeature') }}
+            </button>
+            <button
+              type="button"
+              data-testid="feature-request-type-bug"
+              class="rounded-md border px-3 py-2 text-xs font-semibold transition"
+              :class="
+                isBug
+                  ? 'border-[var(--brand-accent)] bg-surface-subtle text-[var(--brand-accent-text)]'
+                  : 'border-border-hairline bg-surface-card text-ink-secondary hover:text-ink-primary'
+              "
+              @click="submissionType = 'bug'"
+            >
+              {{ t('featureReq.typeBug') }}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label class="mb-1 block text-xs font-semibold text-ink-secondary">
             {{ t('featureReq.fieldTitle') }}
           </label>
           <input
@@ -177,7 +222,7 @@ async function handleSubmit() {
             type="text"
             maxlength="120"
             required
-            :placeholder="t('featureReq.fieldTitlePlaceholder')"
+            :placeholder="isBug ? t('featureReq.bugTitlePlaceholder') : t('featureReq.fieldTitlePlaceholder')"
             class="w-full rounded-md border border-border-strong bg-surface-card px-3 py-2 text-sm text-ink-primary placeholder:text-ink-muted focus:border-[var(--brand-accent)] focus:outline-none"
             data-testid="feature-request-title-input"
           />
@@ -223,7 +268,7 @@ async function handleSubmit() {
             rows="4"
             maxlength="2000"
             required
-            :placeholder="t('featureReq.fieldDescPlaceholder')"
+            :placeholder="isBug ? t('featureReq.bugDescPlaceholder') : t('featureReq.fieldDescPlaceholder')"
             class="w-full rounded-md border border-border-strong bg-surface-card px-3 py-2 text-sm text-ink-primary placeholder:text-ink-muted focus:border-[var(--brand-accent)] focus:outline-none"
             data-testid="feature-request-desc-input"
           />
@@ -247,11 +292,17 @@ async function handleSubmit() {
         </p>
 
         <div
-          v-if="fallbackToGithub"
+          v-if="fallbackReason !== null"
           class="rounded-md border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] p-3 text-xs text-[var(--status-warning-fg)] space-y-2"
           data-testid="feature-request-github-fallback"
         >
-          <p>{{ t('featureReq.fallbackNotice') }}</p>
+          <p>
+            {{
+              fallbackReason === 'server_unconfigured'
+                ? t('featureReq.fallbackServerNotConfigured')
+                : t('featureReq.fallbackNotice')
+            }}
+          </p>
           <a
             :href="githubFallbackUrl"
             target="_blank"

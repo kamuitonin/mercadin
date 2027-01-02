@@ -60,13 +60,25 @@ gcloud run deploy "$SERVICE_NAME" \
 
 > **Por que `--max-instances=1`?** Enquanto o backend usar SQLite em arquivo, manter uma única instância evita corrupção por escrita concorrente entre réplicas.
 
-## 4. Verificação
+## 4. (Opcional) Envio automático de sugestões e bugs para o GitHub
+
+Para que o formulário in-app (**Sugestões e bugs**) crie issues automaticamente no GitHub sem cair no modo fallback:
+
+1. Crie um *Fine-grained Personal Access Token* no GitHub com escopo mínimo **Issues: Read and write** apenas no repositório alvo.
+2. Salve o token no Secret Manager (ex.: `mercadin-github-issues-token`).
+3. Na revisão do serviço no Cloud Run (**Variables & Secrets**), configure:
+   - Secret mapeado como variável de ambiente: `GITHUB_ISSUES_TOKEN` → `mercadin-github-issues-token:latest`
+   - Variável de ambiente: `GITHUB_ISSUES_REPO=<owner>/<repo>` (ex.: `kamuitonin/mercadin`)
+
+Depois do deploy, confirme que `${SERVICE_URL}/api/v1/info` retorna `"featureRequestsEnabled": true`.
+
+## 5. Verificação
 
 ```bash
 SERVICE_URL=$(gcloud run services describe "$SERVICE_NAME" --region="$REGION" --project="$PROJECT_ID" --format='value(status.url)')
 curl -fsS "${SERVICE_URL}/health"
 ```
 
-## 5. Lembrete de Custos
+## 6. Lembrete de Custos
 
 Verifique os limites do free tier e configure alertas de orçamento (Budgets & Alerts) antes de colocar um serviço em produção.
