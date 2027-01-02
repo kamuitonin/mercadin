@@ -4,7 +4,11 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.js';
 import { createLogger } from '../src/logger.js';
-import { LocalDiskSnapshotStorage, createSnapshotStorage } from '../src/storage/index.js';
+import {
+  GcsSnapshotStorage,
+  LocalDiskSnapshotStorage,
+  createSnapshotStorage,
+} from '../src/storage/index.js';
 
 const tempDirs: string[] = [];
 
@@ -89,12 +93,169 @@ describe('loadConfig & createSnapshotStorage', () => {
     expect(() => createSnapshotStorage(loadConfig({ SNAPSHOT_STORAGE: 'gcs' }))).toThrow(
       /SNAPSHOT_GCS_BUCKET/,
     );
-    expect(() =>
-      createSnapshotStorage(loadConfig({ SNAPSHOT_STORAGE: 'gcs', SNAPSHOT_GCS_BUCKET: 'b' })),
-    ).toThrow(/not bundled/);
+    expect(
+      createSnapshotStorage(loadConfig({ SNAPSHOT_STORAGE: 'gcs', SNAPSHOT_GCS_BUCKET: 'b' })).name,
+    ).toBe('gcs');
     expect(() => createSnapshotStorage(loadConfig({ SNAPSHOT_STORAGE: 's3' }))).toThrow(
       /SNAPSHOT_S3_BUCKET/,
     );
+  });
+});
+
+function createMockGcsFetch(options: { metadataToken?: string } = {}) {
+  const objects = new Map<string, { data: Buffer; updated: string }>();
+  let metadataCalls = 0;
+
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input.toString());
+
+    if (url.hostname === 'metadata.google.internal') {
+      metadataCalls += 1;
+      return new Response(
+        JSON.stringify({
+          access_token: options.metadataToken ?? 'meta-token-123',
+          expires_in: 3600,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (method === 'POST' && url.pathname.startsWith('/upload/storage/v1/b/')) {
+      const name = url.searchParams.get('name') ?? '';
+      const raw = init?.body;
+      const data =
+        typeof raw === 'string'
+          ? Buffer.from(raw, 'utf8')
+          : raw instanceof Uint8Array
+            ? Buffer.from(raw)
+            : Buffer.alloc(0);
+      objects.set(name, { data, updated: new Date().toISOString() });
+      return new Response(JSON.stringify({ name, size: String(data.length) }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (method === 'GET' && url.pathname.endsWith('/o')) {
+      const prefix = url.searchParams.get('prefix') ?? '';
+      const items = [...objects.entries()]
+        .filter(([name]) => !prefix || name.startsWith(prefix))
+        .map(([name, entry]) => ({
+          name,
+          size: String(entry.data.length),
+          updated: entry.updated,
+        }));
+      return new Response(JSON.stringify({ items }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (method === 'GET' && url.searchParams.get('alt') === 'media') {
+      const parts = url.pathname.split('/o/');
+      const objectName = decodeURIComponent(parts[1] ?? '');
+      const entry = objects.get(objectName);
+      if (!entry) {
+        return new Response('Not found', { status: 404 });
+      }
+      return new Response(new Uint8Array(entry.data), { status: 200 });
+    }
+
+    return new Response('Unexpected mock request', { status: 400 });
+  };
+
+  return {
+    fetchImpl,
+    objects,
+    getMetadataCalls: () => metadataCalls,
+  };
+}
+
+describe('GcsSnapshotStorage', () => {
+  it('saves, lists newest first, loads snapshots, and returns null on 404', async () => {
+    const mock = createMockGcsFetch();
+    const storage = new GcsSnapshotStorage('my-bucket', {
+      prefix: 'mercadin/snapshots',
+      fetchImpl: mock.fetchImpl,
+      getAccessToken: async () => 'test-token',
+    });
+
+    expect(await storage.listSnapshots()).toEqual([]);
+    expect(await storage.loadLatestSnapshot()).toBeNull();
+    expect(await storage.loadSnapshot('missing.sqlite')).toBeNull();
+
+    const first = await storage.saveSnapshot(Buffer.from('first-gcs-db'), 'boot');
+    await new Promise((r) => setTimeout(r, 15));
+    const second = await storage.saveSnapshot(Buffer.from('second-gcs-db'), 'manual');
+
+    const list = await storage.listSnapshots();
+    expect(list.length).toBe(2);
+    expect(list[0].id).toBe(second.id);
+    expect(list[1].id).toBe(first.id);
+
+    const loaded = await storage.loadSnapshot(first.id);
+    expect(loaded?.toString('utf8')).toBe('first-gcs-db');
+
+    const latest = await storage.loadLatestSnapshot();
+    expect(latest?.meta.id).toBe(second.id);
+    expect(latest?.data.toString('utf8')).toBe('second-gcs-db');
+  });
+
+  it('enforces integrity checks and HMAC signing key verification', async () => {
+    const mock = createMockGcsFetch();
+    const signingKey = 'a'.repeat(32);
+    const storage = new GcsSnapshotStorage('my-bucket', {
+      prefix: 'mercadin/snapshots',
+      signingKey,
+      fetchImpl: mock.fetchImpl,
+      getAccessToken: async () => 'test-token',
+    });
+
+    const saved = await storage.saveSnapshot(Buffer.from('signed-db'), 'signed');
+    expect(saved.signature).toBeTruthy();
+    expect((await storage.loadSnapshot(saved.id))?.toString('utf8')).toBe('signed-db');
+
+    // Corrupt stored snapshot bytes
+    const key = `mercadin/snapshots/${saved.id}`;
+    mock.objects.set(key, {
+      data: Buffer.from('corrupt-db'),
+      updated: new Date().toISOString(),
+    });
+    await expect(storage.loadSnapshot(saved.id)).rejects.toThrow(/integrity check failed/i);
+  });
+
+  it('rejects path traversal and invalid snapshot IDs', async () => {
+    const mock = createMockGcsFetch();
+    const storage = new GcsSnapshotStorage('my-bucket', {
+      fetchImpl: mock.fetchImpl,
+      getAccessToken: async () => 'test-token',
+    });
+
+    await expect(storage.loadSnapshot('../secret.sqlite')).rejects.toThrow(/Invalid snapshot id/);
+    await expect(storage.loadSnapshot('sub/file.sqlite')).rejects.toThrow(/Invalid snapshot id/);
+    await expect(storage.loadSnapshot('notes.txt')).rejects.toThrow(/Invalid snapshot id/);
+  });
+
+  it('fetches and caches access token from GCP metadata server', async () => {
+    const prevEnv = process.env.GCS_ACCESS_TOKEN;
+    delete process.env.GCS_ACCESS_TOKEN;
+    try {
+      const mock = createMockGcsFetch({ metadataToken: 'cached-meta-token' });
+      const storage = new GcsSnapshotStorage('my-bucket', {
+        fetchImpl: mock.fetchImpl,
+      });
+
+      await storage.listSnapshots();
+      await storage.listSnapshots();
+      expect(mock.getMetadataCalls()).toBe(1);
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.GCS_ACCESS_TOKEN;
+      } else {
+        process.env.GCS_ACCESS_TOKEN = prevEnv;
+      }
+    }
   });
 });
 

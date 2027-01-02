@@ -1,4 +1,5 @@
 import type { ApiConfig } from '../config.js';
+import { GcsSnapshotStorage } from './gcs.js';
 import { LocalDiskSnapshotStorage } from './local.js';
 import type { SnapshotMeta, SnapshotStorage } from './types.js';
 
@@ -34,10 +35,10 @@ export function createSnapshotStorage(config: ApiConfig): SnapshotStorage {
       if (!config.snapshotGcsBucket) {
         throw new Error('SNAPSHOT_GCS_BUCKET is required when SNAPSHOT_STORAGE=gcs');
       }
-      throw new Error(
-        'GCS SnapshotStorage adapter is not bundled in the cloud-agnostic open-source core. ' +
-          'Configure it in your deployment build or use SNAPSHOT_STORAGE=local.',
-      );
+      return new GcsSnapshotStorage(config.snapshotGcsBucket, {
+        prefix: config.snapshotGcsPrefix,
+        signingKey: config.snapshotSigningKey,
+      });
     case 's3':
       if (!config.snapshotS3Bucket) {
         throw new Error('SNAPSHOT_S3_BUCKET is required when SNAPSHOT_STORAGE=s3');
