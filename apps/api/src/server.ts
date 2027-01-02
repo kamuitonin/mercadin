@@ -73,6 +73,7 @@ const AiExtractBodySchema = z.discriminatedUnion('kind', [
 ]);
 
 const FeatureRequestBodySchema = z.object({
+  type: z.enum(['feature', 'bug']).default('feature'),
   title: z.string().trim().min(5).max(120),
   description: z.string().trim().min(10).max(2000),
   category: z.enum(['pos', 'stock', 'cash', 'customers', 'ai', 'other']).default('other'),
@@ -674,6 +675,7 @@ export function createApiServer(options: ApiServerOptions): http.Server {
             return;
           }
 
+          const isBug = parsedBody.data.type === 'bug';
           const title = sanitizeIssueText(parsedBody.data.title);
           const description = sanitizeIssueText(parsedBody.data.description);
           const contact = parsedBody.data.contact
@@ -684,6 +686,7 @@ export function createApiServer(options: ApiServerOptions): http.Server {
             : 'unknown';
 
           const markdownBody = [
+            `**Tipo:** ${isBug ? 'Bug' : 'Sugestão de melhoria'}`,
             `**Categoria:** ${parsedBody.data.category}`,
             `**Versão do app:** ${appVersion}`,
             contact ? `**Contato (opcional):** ${contact}` : null,
@@ -711,9 +714,9 @@ export function createApiServer(options: ApiServerOptions): http.Server {
                   'Content-Type': 'application/json',
                 },
                 body: JSON.stringify({
-                  title: `[Feature] ${title}`,
+                  title: `${isBug ? '[Bug]' : '[Feature]'} ${title}`,
                   body: markdownBody,
-                  labels: ['feature-request', 'triage:pending'],
+                  labels: isBug ? ['bug', 'triage:pending'] : ['feature-request', 'triage:pending'],
                 }),
               },
             );
