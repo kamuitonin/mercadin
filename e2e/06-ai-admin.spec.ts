@@ -1,8 +1,9 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { expect, test } from '@playwright/test';
 
 const { version: currentVersion } = JSON.parse(
-  fs.readFileSync(new URL('../apps/pos/package.json', import.meta.url), 'utf8'),
+  fs.readFileSync(path.resolve(process.cwd(), 'apps/pos/package.json'), 'utf8'),
 ) as { version: string };
 
 test.describe('AI Entry and Admin contract', () => {
